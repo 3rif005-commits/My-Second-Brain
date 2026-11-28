@@ -109,3 +109,19 @@ Not more per-door patches. **One note-operations layer that every AI door uses**
    through the new layer (recommended), or move it onto the layer too.
 5. **Order**: chat in the workspace first (today's failures), then the brain tools / MCP,
    then the editor AI.
+
+## 6. Follow-up: the Exercise Series 01 run (2026-11-28/29)
+
+Traced in the note, the plan rows and the server log:
+
+| Seen | Cause | Status |
+|---|---|---|
+| Revision sheet missing after Solve all | the Overview's and the sheet's whole-note saves, ms apart, landed out of order (the pane sent parallel PATCHes; the note page's saver didn't) | fixed: one save at a time (`lib/orderedSave.ts`); **Write the revision sheet** restores a missing one — done on this note |
+| "Not solved yet" on Ex. 3–4 in the copied note | the copy was taken while Solve all was running; the note has them | not a bug |
+| `$\zeta < 1$`, `$L < t_{28}$` left as text | the converter read `< 1$ …</p` as a tag | fixed |
+| "Wait, … Why did I think 99.8?" in a solution; band kept 99.8 s | the model's self-talk; no check saw it | flagged and repaired now |
+| graph request ended with no graph | 5 rounds spent (`look_at` ×3 on one figure) | repeats skipped; 8 rounds |
+| chat printed code / used Insert, no note tools | that tab predated the note tools | "A new version is ready — Reload" |
+| two worksheets in one note | the second `/solve-worksheet` replaced the plan and appended a whole new page; the first copy stays as text with no marks | **open** — next: a second map extends the plan (adds missing exercises) instead |
+| Exercise 2 solved in the chat, with a guessed Broïda coefficient (−1.9; the sheet's is −1.8) | the chat answers from excerpts (truncated, and words-only while the embedding quota is out) and doesn't hand solving to the worksheet engine | **open** — next: "solve exercise N" in the chat runs that exercise in the note |
+| ζ ≈ 0.456 in one solve, 0.450 in the other | arithmetic slips; only the AI check compares | use Check all with AI |
