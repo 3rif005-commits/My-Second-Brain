@@ -730,6 +730,9 @@ async def run_interactive_turn(
 
     messages_payload = [{"role": "system", "content": system_prompt}]
     messages_payload += [m.model_dump() for m in request.messages]
+    who = f"{provider.label or provider.provider} ({provider.model})"
+    logger.info("interactive block: %s at %s", who,
+                (provider.base_url or provider.provider).split("//")[-1].split("/")[0])
 
     with usage_log.annotate(surface="interactive", job="agent",
                             trigger="user", user_id=user_id), \
@@ -745,7 +748,10 @@ async def run_interactive_turn(
                 if ev["type"] == "text":
                     yield _ev({"type": "text", "content": ev["content"]})
         except Exception as e:                          # noqa: BLE001
-            yield _ev({"type": "error", "content": str(e)[:300]})
+            # Name the model: "All connection attempts failed" alone didn't say
+            # which provider could not be reached (live 2026-11-28).
+            logger.warning("interactive block on %s failed: %r", who, e)
+            yield _ev({"type": "error", "content": f"{who}: {str(e) or type(e).__name__}"[:300]})
 
     yield _ev({"type": "done", "thread_id": thread_id, "message_id": message_id})
 
