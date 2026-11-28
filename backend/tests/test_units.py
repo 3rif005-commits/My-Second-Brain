@@ -496,3 +496,47 @@ def test_a_long_answer_is_never_cut_inside_a_formula():
     long = "terms " + ", ".join(["$\\bar{A}\\bar{B}C\\bar{D}$"] * 12)
     cut = units._cut(long)
     assert len(cut) <= 160 and cut.endswith("…") and cut.count("$") % 2 == 0
+
+
+def test_working_that_argues_with_itself_is_flagged_and_repaired():
+    # Live 2026-11-28 (Qwen): the band said t_s ≈ 99.8 s, the working below it
+    # "t_s ≈ 221.6 s? Wait, … Why did I think 99.8? … The previous mental check was wrong."
+    p = plan()
+    seg = ('<details><summary><h3 data-unit="1.1">(a) Frequency</h3></summary>'
+           '<p data-background-color="green"><strong>Answer:</strong> t_s ≈ 99.8 s</p>'
+           '<ul><li>t_s = 4/(0.45 × 0.0401) ≈ 221.6 s? Wait, 4 / 0.018 = 221.6. Why did I think '
+           '99.8? The previous mental check was wrong.</li></ul></details>')
+    probs = units.free_checks(seg, [u for u in p["units"] if u["key"] == "1.1"], SHEET["text"], p["units"])
+    assert any(x.startswith(units.SELF_TALK) for x in probs.get("1.1", []))
+    clean = seg.replace("? Wait, 4 / 0.018 = 221.6. Why did I think 99.8? The previous mental check was wrong.", ".")
+    probs = units.free_checks(clean, [u for u in p["units"] if u["key"] == "1.1"], SHEET["text"], p["units"])
+    assert not any(x.startswith(units.SELF_TALK) for x in probs.get("1.1", []))
+    # "wait" in physics prose is not self-talk
+    ok = seg.replace("? Wait, 4 / 0.018 = 221.6. Why did I think 99.8? The previous mental check was wrong.",
+                     ". The heater must wait for the sensor.")
+    probs = units.free_checks(ok, [u for u in p["units"] if u["key"] == "1.1"], SHEET["text"], p["units"])
+    assert not any(x.startswith(units.SELF_TALK) for x in probs.get("1.1", []))
+
+
+def test_the_revision_sheet_can_be_written_from_the_note_as_it_is(monkeypatch):
+    # Live 2026-11-28: every exercise solved, the revision sheet lost; nothing could rewrite it.
+    p = plan()
+    model = FakeModel()
+    monkeypatch.setattr(units, "_runner", lambda n, u: (units.Runner("S", [SHEET], model), [], None))
+    monkeypatch.setattr(units, "load_rows", lambda n, u: [])
+    monkeypatch.setattr(units, "plan_from_rows", lambda r, s: p)
+    # the editor's HTML: real headings, no data-unit
+    ex1 = ('<details open data-level="2"><summary><h2>Exercise 01</h2></summary>'
+           '<details data-level="3"><summary><h3>(a) Frequency</h3></summary>'
+           '<p data-background-color="green"><strong>Answer:</strong> 4.74 × 10^14 Hz</p></details>'
+           '<details data-level="3"><summary><h3>(b) Intensity</h3></summary>'
+           '<p data-background-color="green"><strong>Answer:</strong> 318 W/m²</p></details></details>')
+    ex2 = ('<details data-level="2"><summary><h2>Exercise 02</h2></summary>'
+           '<p data-background-color="green"><strong>Answer:</strong> B, kg·m/s</p></details>')
+    out = units.finish_from_note.__wrapped__("n", "u", {"1": ex1, "2": ex2})
+    assert out["revision"].startswith('<h2 data-unit="revision">Revision sheet</h2>')
+    assert "<h3>Answer key</h3>" in out["revision"]
+    assert "<td>01 (a)</td>" in out["revision"] and "318 W/m^{2}" in out["revision"]
+    assert out["overview"].startswith('<div data-type="callout" data-callout-type="OVERVIEW"')
+    with pytest.raises(ValueError, match="missing: 2"):
+        units.finish_from_note.__wrapped__("n", "u", {"1": ex1})

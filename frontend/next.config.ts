@@ -17,6 +17,9 @@ const SANDBOX_CSP = [
 
 const nextConfig: NextConfig = {
   allowedDevOrigins: localNetworkHosts(),
+  // The build this page belongs to; /api/version says which one is live
+  // (components/UpdateBanner.tsx: a tab opened before a deploy runs old code).
+  env: { NEXT_PUBLIC_BUILD_SHA: process.env.VERCEL_GIT_COMMIT_SHA ?? "dev" },
   async headers() {
     return [
       {

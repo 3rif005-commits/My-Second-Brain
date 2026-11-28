@@ -46,7 +46,8 @@ const PRESETS = ["More steps", "Shorter", "Use the course's notation"];
 
 const btn = "inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-[12px] hover:bg-surface-hover disabled:opacity-50";
 
-export function UnitProgressLine({ units, onNext, onSolve, solving, onCheckAll, checkingAll, checkNote }: {
+export function UnitProgressLine({ units, onNext, onSolve, solving, onCheckAll, checkingAll, checkNote,
+  sheetMissing, onWriteSheet, writingSheet }: {
   units: Unit[]; onNext: (u: Unit) => void;
   /** Solve all from the note itself: the AI panel's card is gone after a reload. */
   onSolve?: () => void;
@@ -56,6 +57,10 @@ export function UnitProgressLine({ units, onNext, onSolve, solving, onCheckAll, 
   checkingAll?: boolean;
   /** What the last Check all found, or why it failed. */
   checkNote?: string | null;
+  /** Every answer is written but the revision sheet is not in the note. */
+  sheetMissing?: boolean;
+  onWriteSheet?: () => void;
+  writingSheet?: boolean;
 }) {
   const p = progress(units);
   if (!p.total) return null;
@@ -91,6 +96,14 @@ export function UnitProgressLine({ units, onNext, onSolve, solving, onCheckAll, 
         </button>
       )}
       {checkNote && !checkingAll && <span>{checkNote}</span>}
+      {sheetMissing && onWriteSheet && (
+        <button type="button" onClick={onWriteSheet} disabled={writingSheet}
+          title="The Overview and the revision sheet (rules, answer key), from the answers in the note."
+          className="inline-flex h-6 items-center gap-1 rounded-md px-2 ring-1 ring-border hover:bg-surface-hover disabled:opacity-60">
+          {writingSheet ? <Loader2 size={11} className="animate-spin" /> : <Sparkles size={11} />}
+          {writingSheet ? "Writing the revision sheet…" : "Write the revision sheet"}
+        </button>
+      )}
       {p.next && p.written > 0 && (
         <button type="button" className="inline-flex items-center gap-0.5 text-ink hover:underline"
           onClick={() => onNext(p.next!)}>

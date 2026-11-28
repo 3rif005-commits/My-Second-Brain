@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Providers } from "./providers";
 import { PREFS_BOOT_SCRIPT } from "@/lib/preferences";
 import "./globals.css";
+import { UpdateBanner } from "@/components/UpdateBanner";
 
 export const metadata: Metadata = {
   title: "My Second Brain",
@@ -30,7 +31,7 @@ export default function RootLayout({
         <link rel="apple-touch-icon" href="/icon-192.png" />
       </head>
       <body>
-        <Providers>{children}</Providers>
+        <Providers>{children}<UpdateBanner /></Providers>
       </body>
     </html>
   );

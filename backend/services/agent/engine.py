@@ -49,10 +49,11 @@ from services.retriever import retrieve
 from prompts._skill_text import with_style
 
 MAX_TOOL_CALLS_PER_TURN = 10
-# How many times the model may be handed tool results and asked again. Five is
-# enough for search → read → act → confirm with a round to spare; the ceiling
-# exists so a confused model cannot bill an unbounded conversation.
-MAX_TOOL_ROUNDS = 5
+# How many times the model may be handed tool results and asked again. The
+# ceiling exists so a confused model cannot bill an unbounded conversation. Five
+# ran out live (2026-11-28) on "draw the graph of exercise 1": load the skill,
+# find the data, look at the figure, write the block, answer — already five.
+MAX_TOOL_ROUNDS = 8
 # Provisional; E5 measures it. Claude Code's equivalent cap is ~25k tokens.
 TOOL_RESULT_CHAR_CAP = 8_000
 #: What the model is told when a call is held for the user's Confirm click.
@@ -939,6 +940,10 @@ async def _stream_loop(
     """
     approvals = approvals or set()
 
+    # A call repeated with the same arguments is answered from the first one, not
+    # run again (live 2026-11-28: look_at on the same figure three times running,
+    # which spent the turn's rounds before it drew anything).
+    seen_calls: set[str] = set()
     for round_index in range(MAX_TOOL_ROUNDS):
         pending_tool_calls: list[dict[str, Any]] = []
         assistant_text: list[str] = []
@@ -1001,6 +1006,15 @@ async def _stream_loop(
 
             yield _ev({"type": "tool_call", "id": slot["id"],
                        "tool": tool, "args": args})
+
+            call_key = tool + json.dumps(args, sort_keys=True, default=str)
+            if call_key in seen_calls:
+                _answer(slot, "Already done in this turn with the same arguments — its result "
+                              "is above. Use it; do not call it again.")
+                yield _ev({"type": "tool_result", "id": slot["id"],
+                           "summary": "already done above", "data": {}})
+                continue
+            seen_calls.add(call_key)
 
             if tool == "skill.load":
                 # Reads instructions, touches nothing — no permission tier and

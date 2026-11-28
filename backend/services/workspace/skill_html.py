@@ -37,7 +37,10 @@ _LONE_DISPLAY = re.compile(r"<p>\s*\$\$([^<]+?)\$\$\s*</p>")
 _NUMBER = re.compile(r"^-?\d+(?:[.,]\d+)*$")
 _MATHY = re.compile(r"[A-Za-z\\^_{}=+\-*/()\[\]|<>]")
 
-_TAG = re.compile(r"(<[^>]*>)")
+# A real tag starts with a letter, "/" or "!" right after "<". Maths says "<" too:
+# `$\zeta < 1$` was read as a tag running to the next ">" and the formula was cut
+# in half (live 2026-11-28, every "Check: $L < t_{28}$ and $T > 0$" line).
+_TAG = re.compile(r"(<[A-Za-z/!][^>]*>)")
 _EMBED_ATTR = re.compile(r"""\sdata-sb-blocks\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)""", re.IGNORECASE)
 # The closing tags are optional: a model that runs out of breath leaves the
 # <pre><code> open (live 2026-11-24: a PLA circuit stayed raw code, the

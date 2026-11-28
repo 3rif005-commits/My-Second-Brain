@@ -149,3 +149,25 @@ async def test_a_workspace_turn_with_an_outline_offers_the_tools_and_shows_the_n
     finally:
         for p in patches:
             p.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_call_repeated_with_the_same_arguments_is_not_run_again():
+    # Live 2026-11-28: look_at on the same figure three times, then out of rounds.
+    from services.agent import source_tools
+    runs = []
+    stream = _Scripted([
+        call("c1", "note.delete", {"id": "aaaa1111"}),
+        call("c2", "note.delete", {"id": "aaaa1111"}),
+        say("Removed Exercise 2.")])
+    real = note_tools.execute
+
+    def counting(tool, args, turn):
+        runs.append(tool)
+        return real(tool, args, turn)
+    with patch.object(note_tools, "execute", counting):
+        events = await _collect(stream, workspace_note="note-1", note_turn=TURN)
+    assert runs == ["note.delete"]                                   # one op, not two
+    assert len([e for e in events if e["type"] == "note_op"]) == 1
+    reply = [m for m in stream.requests[2] if m.get("role") == "tool"][-1]
+    assert "Already done" in reply["content"]

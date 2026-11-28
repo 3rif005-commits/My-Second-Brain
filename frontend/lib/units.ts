@@ -233,6 +233,13 @@ export const unitsApi = {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ answers }),
       })),
+  /** The Overview and the revision sheet, from the exercises as the note holds them. */
+  finish: async (noteId: string, exercises: Record<string, string>) =>
+    json<{ overview: string; revision: string; usd: number | null }>(
+      await fetch(`${base(noteId)}/finish`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ exercises }),
+      })),
   redo: async (noteId: string, key: string, currentHtml: string, note: string) =>
     json<{ key: string; html: string; problems: Record<string, string[]>; usd: number | null }>(
       await fetch(`${base(noteId)}/${encodeURIComponent(key)}/redo`, {
@@ -296,7 +303,10 @@ export async function solveAll(noteId: string,
         step((s) => ({ ...s, finishing: true }));
       } else if (ev.type === "finish") {
         if (ev.overview) await offerUnit({ noteId, key: "overview", html: ev.overview });
-        if (ev.revision) await offerUnit({ noteId, key: "revision", html: ev.revision });
+        if (ev.revision && await offerUnit({ noteId, key: "revision", html: ev.revision }) === "filled") {
+          // Marked, so the note can tell a sheet that never arrived (Write the revision sheet).
+          await unitsApi.patch(noteId, "revision", { state: "written" }).catch(() => {});
+        }
       } else if (ev.type === "done") {
         step((s) => ({ ...s, usd: ev.usd }));
       } else if (ev.type === "error") {

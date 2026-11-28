@@ -363,3 +363,12 @@ def test_a_diagram_left_unclosed_still_becomes_a_live_diagram():
     out = skill_html.finish(cut)
     assert "data-sb-blocks" in out and "<pre" not in out
     assert out.endswith('<p data-background-color="green">ok</p>')
+
+
+def test_maths_with_less_and_greater_than_is_not_read_as_a_tag():
+    # Live 2026-11-28: "Check: $L < t_{28}$ and $T > 0$" stayed raw text, and
+    # "$\zeta < 1$" was cut in half — "< 1$ …</p" was taken for a tag.
+    out = skill_html.inline_math("<p><strong>Check:</strong> $L < t_{28}$ and $T > 0$.</p>")
+    assert out.count('data-inline-content-type="inlineMath"') == 2
+    assert 'data-latex="L &lt; t_{28}"' in out and 'data-latex="T &gt; 0"' in out
+    assert "$" not in out

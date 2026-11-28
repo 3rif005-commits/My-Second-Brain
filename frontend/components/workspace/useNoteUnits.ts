@@ -37,6 +37,9 @@ export interface NoteUnits {
   checks: Map<string, CheckResult>;
   /** The parts being checked right now ("" = the whole worksheet). */
   checking: Set<string>;
+  /** Write the Overview and the revision sheet from the exercises as the note has them. */
+  writeSheet: () => Promise<void>;
+  writingSheet: boolean;
 }
 
 export function useNoteUnits(noteId: string,
@@ -102,7 +105,14 @@ export function useNoteUnits(noteId: string,
         : await ed.insertHtmlAfter(root.id, html);
       return landed.length ? "filled" : "missing";
     }
-    const block = blockOf(key);
+    let block = blockOf(key);
+    if (!block && key === "revision") {
+      // Its pinned heading can be gone (live 2026-11-28: a save landed out of order and
+      // the sheet's new heading went with it): the last "Revision sheet" heading is it.
+      const heads = (ed.getDocument() as AnyBlock[]).filter((b) => b.type === "heading"
+        && (Array.isArray(b.content) ? b.content.map((c: AnyBlock) => c.text ?? "").join("") : "").trim() === "Revision sheet");
+      block = heads[heads.length - 1];
+    }
     if (!block) return "missing";
     if (key !== "revision" && !isUntouchedSkeleton(block)) return "edited";
     landed = key === "revision"
@@ -209,6 +219,27 @@ export function useNoteUnits(noteId: string,
     }
   }, [noteId, editorRef, refresh]);
 
+  const [writingSheet, setWritingSheet] = useState(false);
+  const writeSheet = useCallback(async () => {
+    const ed = editorRef.current;
+    if (!ed) throw new Error("The note isn't open.");
+    const exercises: Record<string, string> = {};
+    for (const u of unitsRef.current.filter((x) => x.parent_key === "")) {
+      const block = u.block_id ? ed.getBlock(u.block_id) : undefined;
+      if (block) exercises[u.key] = compactBlockHtml(await ed.blockHtml(block.id));
+    }
+    setWritingSheet(true);
+    try {
+      const res = await unitsApi.finish(noteId, exercises);
+      if (res.overview) await fill("overview", res.overview);
+      if ((await fill("revision", res.revision)) !== "filled") throw new Error("The revision sheet's heading is not in the note.");
+      await unitsApi.patch(noteId, "revision", { state: "written" }).catch(() => {});
+      await refresh();
+    } finally {
+      setWritingSheet(false);
+    }
+  }, [noteId, editorRef, fill, refresh]);
+
   return { units, refresh, collect, bindApplied, fill, setChecked, redo, keep, backToOld, busy,
-    check, checks, checking };
+    check, checks, checking, writeSheet, writingSheet };
 }

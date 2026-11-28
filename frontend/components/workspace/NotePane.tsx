@@ -18,8 +18,9 @@ import { anchorRows, findLevelHeadings, readDraftAnchors, type DraftAnchor } fro
 import { markdownTableToBlock } from "@/lib/sourceInserts";
 import { hasContent, textBlocks } from "./sendBlocks";
 import { quotedPassages, type Passage } from "./viewers/passageMarks";
-import { SOLVE_EVENT, checkSummary, needsOf, solveAll, unitPassages, type FillOutcome, type SolveProgress } from "@/lib/units";
+import { SOLVE_EVENT, checkSummary, needsOf, progress, solveAll, unitPassages, type FillOutcome, type SolveProgress } from "@/lib/units";
 import { useNoteUnits } from "./useNoteUnits";
+import { createOrderedSave } from "@/lib/orderedSave";
 import {
   applyOp, noteOutline, registerNoteOps, undoOp, NOTE_OP_EVENT,
   type Applied, type NoteOpStateDetail, type OpState, type OpTarget,
@@ -137,6 +138,18 @@ export function NotePane({
   }, [units.units, liveUnits.units, docTick]);
   const [solving, setSolving] = useState<SolveProgress | undefined>();
   const [checkNote, setCheckNote] = useState<string | null>(null);
+  // Every answer written, the revision sheet never arrived (or was lost): offer it.
+  const sheetMissing = useMemo(() => {
+    const rev = units.units.find((u) => u.key === "revision");
+    const p = progress(liveUnits.units);
+    return !!rev && rev.state !== "written" && p.total > 0 && p.written === p.total && !solving?.running;
+  }, [units.units, liveUnits.units, solving]);
+  const writeSheet = useCallback(() => {
+    setCheckNote(null);
+    unitsRef.current.writeSheet()
+      .then(() => setCheckNote("Revision sheet written."))
+      .catch((e) => setCheckNote(e instanceof Error ? e.message : "The revision sheet could not be written."));
+  }, []);
   const checkAll = useCallback(() => {
     setCheckNote(null);
     unitsRef.current.check("")
@@ -243,6 +256,19 @@ export function NotePane({
   useEffect(() => { emitPassages(editorRef.current?.getDocument() ?? note.content); },
     [note.id, liveUnits.units, emitPassages]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Saves reach the server one at a time, newest last (lib/orderedSave.ts): two
+  // whole-note saves in flight could land in the wrong order and lose the newer
+  // one — live 2026-11-28, a solved worksheet's revision sheet.
+  const saveInOrder = useMemo(() => {
+    const save = createOrderedSave((it: { blocks: AnyBlock[]; text: string }) =>
+      fetch(`/api/notes/${note.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: it.blocks, content_text: it.text }),
+      }).then((r) => r.ok));
+    return (blocks: AnyBlock[], text: string) => save({ blocks, text });
+  }, [note.id]);
+
   const handleSave = useCallback(async (blocks: AnyBlock[], plainText: string) => {
     currentTextRef.current = plainText;
     setEmpty(!hasContent(blocks));
@@ -251,11 +277,7 @@ export function NotePane({
     onSavingChange?.(true);
     // Returns whether the note is durably stored — `persistApplied` below only
     // marks a synthesis draft applied once this has actually succeeded.
-    const ok = await fetch(`/api/notes/${note.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content: blocks, content_text: plainText }),
-    }).then((r) => r.ok).catch(() => false);
+    const ok = await saveInOrder(blocks, plainText);
     onSavingChange?.(false);
     if (reindexDebounceRef.current) clearTimeout(reindexDebounceRef.current);
     reindexDebounceRef.current = setTimeout(() => {
@@ -266,7 +288,7 @@ export function NotePane({
       }).catch(() => {});
     }, 30_000);
     return ok;
-  }, [note.id, onSavingChange, emitPassages]);
+  }, [note.id, onSavingChange, emitPassages, saveInOrder]);
 
   /** Save a freshly applied draft, and only then tell the caller it landed.
    *
@@ -583,7 +605,8 @@ export function NotePane({
             onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); focusEditor(); } }}
           />
           <UnitProgressLine units={liveUnits.units} solving={solving} onSolve={solveHere}
-            onCheckAll={checkAll} checkingAll={units.checking.has("")} checkNote={checkNote} onNext={(u) => {
+            onCheckAll={checkAll} checkingAll={units.checking.has("")} checkNote={checkNote}
+            sheetMissing={sheetMissing} onWriteSheet={writeSheet} writingSheet={units.writingSheet} onNext={(u) => {
             if (u.block_id) editorRef.current?.scrollToBlock(u.block_id);
             setOpenUnit(u.key);
           }} />

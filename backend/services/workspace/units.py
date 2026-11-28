@@ -598,6 +598,11 @@ def free_checks(html: str, units: list[dict], sheet_text: str,
                         missing.append(need)
             if missing:
                 probs.append("missing: " + ", ".join(missing) + " — Redo it")
+        own = seg if not children(units, u["key"]) else seg.split("<details", 1)[0]
+        talk = _SELF_TALK.search(_TAGS.sub(" ", own))
+        if talk:
+            probs.append(f"{SELF_TALK} (“{talk.group(0).strip()[:30]}…”): its answer may not match its "
+                         "own steps — Redo it")
         # A Boolean answer is checked against the function the question gives.
         bands = _BAND_P.findall(seg)
         if bands:
@@ -645,6 +650,14 @@ def computed_corrections(html: str, units: list[dict], everyone: list[dict]) -> 
     return html
 
 
+# The model arguing with itself in the note (live 2026-11-28, Qwen): "t_s = 221.6 s?
+# Wait, … Why did I think 99.8? … The previous mental check was wrong." — and the
+# answer band kept the wrong 99.8 s. Working that second-guesses itself is a draft.
+_SELF_TALK = re.compile(
+    r"(?:^|[\s>.?!])(?:wait[,.!]|hmm\b|let me (?:re-?check|recheck|recompute|recalculate|redo|re-?calculate)"
+    r"|why did i\b|i made (?:a|an) (?:error|mistake)|my (?:previous|earlier) (?:mental )?(?:check|calculation)"
+    r"|actually,? (?:no|wait)\b|that'?s not right|oops\b)", re.I)
+SELF_TALK = "the working argues with itself"
 _TABLE_NEED = re.compile(r"k-?map|karnaugh|table", re.I)
 _DRAWING_NEED = re.compile(r"circuit|diagram|schematic|drawing|logic gate", re.I)
 
@@ -886,7 +899,7 @@ class Runner:
         # band (live 2026-11-24: Nemotron skipped every K-map it was told to
         # write). The model gets its own answer and the list; the better of
         # the two answers is kept.
-        fixable = {k: [p for p in v if p.startswith(("missing:", "no answer band"))
+        fixable = {k: [p for p in v if p.startswith(("missing:", "no answer band", SELF_TALK))
                        or "is not the asked function" in p]
                    for k, v in problems.items()}
         fixable = {k: v for k, v in fixable.items() if v}
@@ -897,7 +910,10 @@ class Runner:
                     "The checks found these problems; fix them and keep the rest. Where a "
                     "function is wrong, the correct simplest form is given: it was computed "
                     "exactly, so make the K-map groups, the steps, the band and the circuit "
-                    "match it — do not copy the wrong version: " + todo))),
+                    "match it — do not copy the wrong version. Where the working argues "
+                    "with itself, work it out once more, then write only the final, clean "
+                    "steps (no 'wait', no second-guessing) and make the answer band agree "
+                    "with them: " + todo))),
                 OUTPUT_CAP))
             if again.strip():
                 again = restore_keys(again, subtree(units, key))
@@ -1363,3 +1379,36 @@ def ai_check(note_id: str, user_id: str, key: str, answers: dict[str, str]) -> d
     spent = [r["estimated_usd"] for r in list(usage_log.RECENT)[mark:]
              if r.get("estimated_usd") is not None]
     return {"key": key, "results": results, "usd": round(sum(spent), 4) if spent else None}
+
+
+@privacy.reads_note
+def finish_from_note(note_id: str, user_id: str, exercises: dict[str, str]) -> dict:
+    """The Overview and the revision sheet, from the exercises as the note holds
+    them now (`exercises` = key → that exercise's HTML from the editor).
+
+    Solve all writes the sheet only when one run writes every exercise; a part
+    solved later (Solve the rest, a Redo) or a sheet that never reached the note
+    (live 2026-11-28: two saves landed out of order and it was gone) had no way
+    back. The editor's HTML has no data-unit: the keys come back by heading order."""
+    from core.config import settings
+    from services.ai import budget as budget_guard
+    from services.ai import usage as usage_log
+    from services.workspace import skill_html
+    runner, source_ids, _ = _runner(note_id, user_id)
+    plan = plan_from_rows(load_rows(note_id, user_id), source_ids)
+    keys = [u["key"] for u in children(plan["units"], "")]
+    missing = [k for k in keys if not (exercises.get(k) or "").strip()]
+    if missing:
+        raise ValueError("Every exercise must be in the note first "
+                         f"(missing: {', '.join(missing)}).")
+    written = [restore_keys(exercises[k], subtree(plan["units"], k)) for k in keys]
+    mark = len(usage_log.RECENT)
+    with usage_log.annotate(surface="workspace", job="skill", skill=SKILL, trigger="user",
+                            note_id=note_id, user_id=user_id), \
+         budget_guard.limit(settings.max_usd_per_run or None):
+        fin = runner.finish(plan, written)
+    spent = [r["estimated_usd"] for r in list(usage_log.RECENT)[mark:]
+             if r.get("estimated_usd") is not None]
+    return {"overview": skill_html.inline_math(fin["overview"]),
+            "revision": skill_html.inline_math(fin["revision"]),
+            "usd": round(sum(spent), 4) if spent else None}

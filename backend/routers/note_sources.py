@@ -835,6 +835,11 @@ class UnitRedo(BaseModel):
     note: str = ""
 
 
+class UnitFinish(BaseModel):
+    #: each exercise as the note has it now: key → its heading block's HTML
+    exercises: dict[str, str] = {}
+
+
 class UnitCheck(BaseModel):
     #: each answer under the part, as the note has it now: key → its heading block's HTML
     answers: dict[str, str] = {}
@@ -892,6 +897,19 @@ def redo_unit(note_id: str, key: str, body: UnitRedo, authorization: str = Heade
     from services.workspace import units
     try:
         return units.redo(note_id, user_id, key, body.current_html[:60_000], body.note[:1000])
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail={"error": str(e)})
+
+
+@router.post("/notes/{note_id}/units/finish")
+def finish_units(note_id: str, body: UnitFinish, authorization: str = Header()):
+    """Write the Overview and the revision sheet from the solved exercises in the note."""
+    user_id = get_user_id(authorization)
+    _own_note(note_id, user_id)
+    from services.workspace import units
+    exercises = {k[:40]: v[:120_000] for k, v in list(body.exercises.items())[:40]}
+    try:
+        return units.finish_from_note(note_id, user_id, exercises)
     except ValueError as e:
         raise HTTPException(status_code=400, detail={"error": str(e)})
 

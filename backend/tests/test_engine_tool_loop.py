@@ -170,7 +170,7 @@ async def test_the_loop_stops_after_the_round_budget_instead_of_running_forever(
 
 @pytest.mark.asyncio
 async def test_the_call_budget_ends_the_work_but_still_answers_every_call():
-    client = _Scripted([call(f"c{i}", "brain.search_brain", {"query": "x"})
+    client = _Scripted([call(f"c{i}", "brain.search_brain", {"query": f"x{i}"})
                         for i in range(MAX_TOOL_ROUNDS)])
     with patch.object(engine, "execute_brain_tool", return_value={"matches": []}), \
          patch.object(engine, "MAX_TOOL_CALLS_PER_TURN", 2):
