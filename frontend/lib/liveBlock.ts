@@ -74,8 +74,78 @@ export function liveBlockRequest(title: string, prompt: string, currentCode: str
   const head = title.trim() ? `Title: "${title.trim()}"\n\n` : "";
   if (!currentCode || !currentCode.trim()) return `${head}${ask}`;
   return `${head}This is the block's current code:\n\n\`\`\`html\n${currentCode}\n\`\`\`\n\n` +
-    `Change it as follows, keeping everything else the same, and return the complete updated ` +
-    `document:\n${ask}`;
+    // "Change it as follows" made the model change a right diagram when asked to check it
+    // (live 2026-11-28): a check returns the block unchanged when nothing is wrong.
+    `The request is below. If it asks you to check or verify the block, compare it with the ` +
+    `note it belongs to and return it UNCHANGED when it is right, or fix only what is wrong. ` +
+    `Otherwise change it as asked, keeping everything else the same. Return the complete ` +
+    `updated document:\n${ask}`;
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type AnyBlock = any;
+
+/** A block's inline text for the model: maths as $latex$. */
+function inlineText(content: AnyBlock): string {
+  if (!Array.isArray(content)) return "";
+  return content.map((c: AnyBlock) => {
+    if (c?.type === "inlineMath") return ` $${c.props?.latex ?? ""}$ `;
+    if (c?.type === "link") return inlineText(c.content);
+    return typeof c?.text === "string" ? c.text : "";
+  }).join("");
+}
+
+/** A block and its children as text: headings marked, tables row by row, diagrams left out. */
+function blockText(b: AnyBlock): string {
+  if (!b || b.type === "interactive") return "";
+  let own: string;
+  if (b.content?.type === "tableContent") {
+    own = (b.content.rows ?? []).map((r: AnyBlock) => "| " + (r.cells ?? []).map((cell: AnyBlock) =>
+      inlineText(Array.isArray(cell) ? cell : cell?.content).trim()).join(" | ") + " |").join("\n");
+  } else if (b.type === "math") {
+    own = `$$${b.props?.latex ?? ""}$$`;
+  } else {
+    own = inlineText(b.content).trim();
+    if (b.type === "heading" && own) own = `${"#".repeat(b.props?.level ?? 2)} ${own}`;
+  }
+  const kids = (b.children ?? []).map((k: AnyBlock) => blockText(k)).filter(Boolean);
+  return [own, ...kids].filter(Boolean).join("\n");
+}
+
+/** The ancestors of a block, outermost first; null when it is not in `blocks`. */
+function pathTo(blocks: AnyBlock[], id: string): AnyBlock[] | null {
+  for (const b of blocks ?? []) {
+    if (b.id === id) return [];
+    const sub = pathTo(b.children ?? [], id);
+    if (sub) return [b, ...sub];
+  }
+  return null;
+}
+
+/** The note around a live block, for its Ask AI: the part it sits in (question, working,
+ *  tables, answer) and the headings above it. A diagram's AI used to get only its own code,
+ *  so "check this circuit" had nothing to check against (live 2026-11-28). Capped; other
+ *  diagrams are left out. */
+export function blockContext(doc: AnyBlock[], blockId: string, cap = 9000): string {
+  const path = pathTo(doc, blockId);
+  if (!path) return "";
+  let body: string;
+  if (path.length) {
+    // The nearest heading section, whole (its question line sits beside the Solution
+    // toggle the diagram is in); the headings above it by title only.
+    let at = path.length - 1;
+    while (at > 0 && path[at].type !== "heading") at--;
+    const outer = path.slice(0, at).map((b) => inlineText(b.content).trim()).filter(Boolean);
+    body = [...outer.map((t) => `# ${t}`), blockText(path[at])].join("\n");
+  } else {
+    // A top-level block: the blocks from the last heading before it.
+    const i = doc.findIndex((b: AnyBlock) => b.id === blockId);
+    let start = i;
+    while (start > 0 && doc[start - 1]?.type !== "heading") start--;
+    body = doc.slice(Math.max(0, start - 1), i).map((b: AnyBlock) => blockText(b))
+      .filter(Boolean).join("\n");
+  }
+  return body.length > cap ? body.slice(0, cap) + "…" : body;
 }
 
 /** The model's reply without the code fences it sometimes wraps HTML in. */

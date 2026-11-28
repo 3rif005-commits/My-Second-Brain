@@ -9,7 +9,7 @@ import { InteractiveBlockCard } from "./InteractiveBlockCard";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyBlock = any;
 
-import { DEFAULT_INTERACTIVE_HTML } from "@/lib/liveBlock";
+import { DEFAULT_INTERACTIVE_HTML, blockContext } from "@/lib/liveBlock";
 import { detectKind } from "@/lib/liveRuntime";
 export { DEFAULT_INTERACTIVE_HTML };
 
@@ -50,6 +50,7 @@ export const InteractiveBlockSpec = createReactBlockSpec(
             height: updated.height ?? block.props.height,
           } })}
           onRemove={() => editor.removeBlocks([block])}
+          getContext={() => blockContext(editor.document, block.id)}
         />
         {block.props.snapshot && (
           // eslint-disable-next-line @next/next/no-img-element

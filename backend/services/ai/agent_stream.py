@@ -365,7 +365,7 @@ async def _stream_anthropic(client: httpx.AsyncClient, p: Provider,
 
 async def _stream_openai(client: httpx.AsyncClient, url: str, headers: dict,
                          model: str, messages: list[dict], tools: list[dict],
-                         max_tokens: int) -> AsyncIterator[dict[str, Any]]:
+                         max_tokens: int, think: bool | None = None) -> AsyncIterator[dict[str, Any]]:
     history = _openai_history(messages)
     if "openrouter.ai" in url and _cache_on():
         history = openrouter_cache_marks(model, history)
@@ -376,7 +376,7 @@ async def _stream_openai(client: httpx.AsyncClient, url: str, headers: dict,
     from services import nebius                     # HACKATHON-NEBIUS
     payload.update(nebius.chat_extras(url, max_tokens))
     from services.ai import thinking
-    payload.update(thinking.agent_extras(model, max_tokens, tools))
+    payload.update(thinking.agent_extras(model, max_tokens, tools, think))
     if any(host in url for host in ("openrouter.ai", "api.openai.com")):
         payload["stream_options"] = {"include_usage": True}
 
@@ -447,7 +447,8 @@ def _openai_history(messages: list[dict]) -> list[dict]:
 
 async def stream_agent(p: Provider, messages: list[dict],
                        tools: list[dict] | None = None,
-                       max_tokens: int = 2048) -> AsyncIterator[dict[str, Any]]:
+                       max_tokens: int = 2048,
+                       think: bool | None = None) -> AsyncIterator[dict[str, Any]]:
     """One model turn for the agent loop, as provider-agnostic events."""
     privacy.check_provider(p)
     async with httpx.AsyncClient(
@@ -469,5 +470,5 @@ async def stream_agent(p: Provider, messages: list[dict],
             model = p.model
 
         async for ev in _stream_openai(client, url, headers, model, messages,
-                                       tools or [], max_tokens):
+                                       tools or [], max_tokens, think):
             yield ev

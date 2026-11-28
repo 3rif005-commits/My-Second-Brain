@@ -136,3 +136,8 @@ class AgentRequest(BaseModel):
     # turn, the result comes back as a card. `focus` is the rest of the line.
     job: str | None = None
     focus: str = ""
+    # Interactive only (a diagram's or page block's Ask AI): the block's code as
+    # it is now, and the note around it — the question and answer it must agree
+    # with (live 2026-11-28: with neither, "check this circuit" was a guess).
+    block_code: str = Field(default="", max_length=60_000)
+    note_context: str = Field(default="", max_length=12_000)

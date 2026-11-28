@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import uuid
 from typing import Any, AsyncIterator
 
@@ -706,7 +707,16 @@ async def run_interactive_turn(
     user_id: str,
     skill_registry: SkillRegistry,
 ) -> AsyncIterator[dict[str, Any]]:
-    """surface='interactive': auto-loads interactive-block-author, text-only output."""
+    """surface='interactive': a diagram's or page block's Ask AI. The block
+    author, no tools, text-only output.
+
+    The note around the block comes with the request (`note_context`), so a
+    block can be made to agree with its question and answer. A logic circuit
+    drawn in Mermaid is checked by code (circuit_check) before the model writes
+    — it is told exactly what is wrong — and after: a still-wrong result gets one
+    repair pass, and a right drawing is never replaced by a wrong one. The
+    result ends with a `check` event saying what code found."""
+    from services.workspace import circuit_check
     message_id = str(uuid.uuid4())
     thread_id = str(uuid.uuid4())
 
@@ -720,6 +730,16 @@ async def run_interactive_turn(
         "You generate self-contained interactive HTML/CSS/JS blocks.\n\n"
         + ("\n\n".join(skill_bodies))
     )
+    context = (request.note_context or "").strip()
+    code = request.block_code or ""
+    before = circuit_check.check(context, code) if context and code else None
+    if context:
+        system_prompt += (
+            "\n\nTHE NOTE AROUND THIS BLOCK — the question, working and answer the block "
+            "belongs to. The block must agree with it; never invent data it does not give:\n"
+            + context[:10_000])
+    if before is not None:
+        system_prompt += "\n\n" + _circuit_brief(before)
 
     try:
         provider = get_provider(request.mode, task="chat", user_id=user_id)
@@ -731,8 +751,17 @@ async def run_interactive_turn(
     messages_payload = [{"role": "system", "content": system_prompt}]
     messages_payload += [m.model_dump() for m in request.messages]
     who = f"{provider.label or provider.provider} ({provider.model})"
-    logger.info("interactive block: %s at %s", who,
-                (provider.base_url or provider.provider).split("//")[-1].split("/")[0])
+    logger.info("interactive block: %s at %s%s", who,
+                (provider.base_url or provider.provider).split("//")[-1].split("/")[0],
+                "" if before is None else f", circuit {'right' if before['ok'] else 'wrong'} before")
+
+    async def write(payload: list[dict], think: bool | None) -> str:
+        out: list[str] = []
+        async for ev in stream_agent(provider, payload, tools=None,
+                                     max_tokens=8192 if think else 4096, think=think):
+            if ev["type"] == "text":
+                out.append(ev["content"])
+        return "".join(out)
 
     with usage_log.annotate(surface="interactive", job="agent",
                             trigger="user", user_id=user_id), \
@@ -740,13 +769,37 @@ async def run_interactive_turn(
          usage_log.track(provider.provider, provider.model,
                          estimate_chars=(_history_chars(messages_payload), 0)):
         try:
-            # No tools on this surface: an interactive block is one HTML
-            # document, and the only thing that can go wrong with a tool here
-            # is that the model reaches for one.
-            async for ev in stream_agent(provider, messages_payload,
-                                         tools=None, max_tokens=2048):
-                if ev["type"] == "text":
-                    yield _ev({"type": "text", "content": ev["content"]})
+            if before is None:
+                # No tools on this surface: an interactive block is one HTML
+                # document, and the only thing that can go wrong with a tool
+                # here is that the model reaches for one.
+                async for ev in stream_agent(provider, messages_payload,
+                                             tools=None, max_tokens=4096):
+                    if ev["type"] == "text":
+                        yield _ev({"type": "text", "content": ev["content"]})
+            else:
+                # A circuit: reason about it (thinking on), then check the result.
+                result = _fenceless(await write(messages_payload, think=True))
+                after = circuit_check.check(context, result) if result else None
+                if result and after is not None and not after["ok"]:
+                    again = _fenceless(await write(messages_payload + [
+                        {"role": "assistant", "content": result},
+                        {"role": "user", "content": (
+                            "Checked by code on every input, that diagram is still wrong:\n- "
+                            + "\n- ".join(after["lines"])
+                            + "\nReturn the corrected Mermaid code only.")}], think=True))
+                    second = circuit_check.check(context, again) if again else None
+                    if second is not None and (second["ok"] or len(second["lines"]) < len(after["lines"])):
+                        result, after = again, second
+                rejected = bool(result) and before["ok"] and (after is None or not after["ok"])
+                if not result or rejected or after is None:
+                    # Never replace a right drawing with a wrong (or unreadable) one.
+                    final, final_check = code, before
+                else:
+                    final, final_check = result, after
+                yield _ev({"type": "text", "content": final})
+                yield _ev({"type": "check", **_circuit_report(before, final_check, final == code,
+                                                              rejected)})
         except Exception as e:                          # noqa: BLE001
             # Name the model: "All connection attempts failed" alone didn't say
             # which provider could not be reached (live 2026-11-28).
@@ -754,6 +807,42 @@ async def run_interactive_turn(
             yield _ev({"type": "error", "content": f"{who}: {str(e) or type(e).__name__}"[:300]})
 
     yield _ev({"type": "done", "thread_id": thread_id, "message_id": message_id})
+
+
+def _fenceless(text: str) -> str:
+    m = re.search(r"```[a-z0-9-]*\s*\n([\s\S]*?)\n?```", text or "", re.I)
+    return (m.group(1) if m else (text or "")).strip()
+
+
+def _circuit_brief(c: dict) -> str:
+    """What code found in the current drawing, for the model: exact, not a guess."""
+    right = "; ".join(f"{k} = {v}" for k, v in c["right"].items())
+    head = ("CHECKED BY CODE ON EVERY INPUT (exact — trust it over your own reading): "
+            f"the asked functions, simplest: {right}. ")
+    if c["ok"]:
+        return (head + "The current diagram computes exactly these: it is RIGHT. If the request "
+                "is to check it, return it unchanged. Only change what the request asks for, "
+                "and keep every output the same function.")
+    return (head + "The current diagram is WRONG:\n- " + "\n- ".join(c["lines"])
+            + "\nFix those, keep the rest (layout, styles, labels that are right), and make "
+              "each gate's label match the inputs wired to it.")
+
+
+def _circuit_report(before: dict, after: dict, unchanged: bool, rejected: bool = False) -> dict:
+    """The check event: what the student reads under the block."""
+    right = ", ".join(f"{k} = {v}" for k, v in after["right"].items())
+    if rejected:
+        return {"ok": True, "content": "The AI's version was wrong, so the diagram was kept as it "
+                                       f"was — it is right ({right}), checked on every input."}
+    if after["ok"] and before["ok"] and unchanged:
+        msg = f"Checked on every input: the diagram is right ({right})."
+    elif after["ok"] and not before["ok"]:
+        msg = "Fixed — checked on every input: " + "; ".join(before["lines"]) + f". Now {right}."
+    elif after["ok"]:
+        msg = f"Checked on every input: still right ({right})."
+    else:
+        msg = "Still wrong after the fix: " + "; ".join(after["lines"])
+    return {"ok": bool(after["ok"]), "content": msg}
 
 
 async def _stream_loop(

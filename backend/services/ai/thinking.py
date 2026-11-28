@@ -38,11 +38,16 @@ def one_shot_extras(model: str | None, max_tokens: int) -> dict:
     return {}
 
 
-def agent_extras(model: str | None, max_tokens: int, tools: list | None) -> dict:
-    """Extra request fields for an agent round (agent_stream)."""
+def agent_extras(model: str | None, max_tokens: int, tools: list | None,
+                 think: bool | None = None) -> dict:
+    """Extra request fields for an agent round (agent_stream). `think` overrides
+    the default: True for a turn that must reason (checking a circuit), False
+    for one that must not."""
     if not hybrid(model):
         return {}
-    if not tools:
+    if think is True:
+        return {"max_tokens": max(max_tokens, CHAT_MAX_TOKENS)}
+    if think is False or not tools:
         # A pure generation (the interactive-block author): the code is the answer.
         return dict(NO_THINKING)
     return {"max_tokens": max(max_tokens, CHAT_MAX_TOKENS)}

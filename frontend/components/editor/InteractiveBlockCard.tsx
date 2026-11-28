@@ -30,6 +30,8 @@ interface Props {
   index: number;
   onUpdate: (index: number, block: InteractiveBlock) => void;
   onRemove: (index: number) => void;
+  /** The note around the block (its question, working and answer), sent with Ask AI. */
+  getContext?: () => string;
 }
 
 /** Narrowest a block can be dragged, as a share of the page column. */
@@ -75,7 +77,7 @@ function useOutsideClose(open: boolean, ref: React.RefObject<HTMLElement | null>
   }, [open, ref, close]);
 }
 
-export function InteractiveBlockCard({ block, index, onUpdate, onRemove }: Props) {
+export function InteractiveBlockCard({ block, index, onUpdate, onRemove, getContext }: Props) {
   const { resolvedTheme } = useTheme();
   const theme: LiveTheme = resolvedTheme === "dark" ? "dark" : "light";
   const [view, setView] = useState<InteractiveView>(block.view ?? "preview");
@@ -97,6 +99,8 @@ export function InteractiveBlockCard({ block, index, onUpdate, onRemove }: Props
   const [generating, setGenerating] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState("");
+  /** What code found when it checked a circuit (Ask AI on a logic diagram). */
+  const [checked, setChecked] = useState<{ ok: boolean; content: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const frameRef = useRef<HTMLIFrameElement>(null);
   const promptRef = useRef<HTMLTextAreaElement>(null);
@@ -325,6 +329,7 @@ export function InteractiveBlockCard({ block, index, onUpdate, onRemove }: Props
     flush();
     setGenerating(true);
     setError("");
+    setChecked(null);
     try {
       const res = await fetch("/api/agent", {
         method: "POST",
@@ -334,6 +339,8 @@ export function InteractiveBlockCard({ block, index, onUpdate, onRemove }: Props
           query: prompt.trim(),
           surface: "interactive",
           mode: "api",
+          block_code: empty ? "" : code,
+          note_context: (() => { try { return getContext?.() ?? ""; } catch { return ""; } })(),
         }),
       });
       if (!res.ok || !res.body) {
@@ -362,6 +369,7 @@ export function InteractiveBlockCard({ block, index, onUpdate, onRemove }: Props
             // The server's reason (out of credit, a model that only thought…)
             // was dropped and the card said "returned nothing" (live 2026-11-28).
             else if (ev.type === "error" && ev.content) failed = String(ev.content);
+            else if (ev.type === "check" && ev.content) setChecked({ ok: !!ev.ok, content: String(ev.content) });
           } catch { /* skip */ }
         }
       }
@@ -647,6 +655,13 @@ export function InteractiveBlockCard({ block, index, onUpdate, onRemove }: Props
                 : "The AI edits this block rather than starting over · paste a photo for a diagram · Esc to close"}
           </p>
         </div>
+      ) : null}
+
+      {checked && !error ? (
+        <p className={`sb-live-note${checked.ok ? "" : " sb-live-error"}`} role="status"
+          data-testid="live-circuit-check">
+          {checked.content}
+        </p>
       ) : null}
 
       {(warnings.length > 0 && !emptyRow) || error ? (
