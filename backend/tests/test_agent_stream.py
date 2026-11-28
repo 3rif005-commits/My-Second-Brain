@@ -292,3 +292,56 @@ def test_every_shipped_brain_tool_reaches_claude_with_its_arguments():
     get_note = next(t for t in tools_to_anthropic(BRAIN_TOOL_SCHEMAS)
                     if t["name"] == "brain_get_note")
     assert "id" in get_note["input_schema"]["properties"]
+
+
+# ── a hybrid thinking model (Qwen3 on vLLM: AI Grid, live 2026-11-28) ─────────
+
+def _qwen(model="Qwen/Qwen3.8-27B"):
+    return Provider(provider="openai_compatible", api_key="k", chat_model=model,
+                    base_url="https://gw.example/v1", capabilities={"text"})
+
+
+@pytest.mark.asyncio
+async def test_a_block_author_turn_asks_qwen3_not_to_think(monkeypatch):
+    chunks = [f"data: {json.dumps({'choices': [{'delta': {'content': 'flowchart LR'}}]})}",
+              "data: [DONE]"]
+    client = _Client(_Resp(chunks))
+    monkeypatch.setattr(agent_stream.httpx, "AsyncClient", lambda **kw: client)
+    events = [e async for e in stream_agent(_qwen(), [{"role": "user", "content": "fix it"}],
+                                            None, 2048)]
+    assert events == [{"type": "text", "content": "flowchart LR"}]
+    assert client.payload["chat_template_kwargs"] == {"enable_thinking": False}
+
+
+@pytest.mark.asyncio
+async def test_a_chat_turn_keeps_thinking_with_room_to_answer(monkeypatch):
+    client = _Client(_Resp([f"data: {json.dumps({'choices': [{'delta': {'content': 'hi'}}]})}"]))
+    monkeypatch.setattr(agent_stream.httpx, "AsyncClient", lambda **kw: client)
+    _ = [e async for e in stream_agent(_qwen(), [{"role": "user", "content": "q"}], TOOLS, 2048)]
+    assert "chat_template_kwargs" not in client.payload
+    assert client.payload["max_tokens"] == 6144
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_only_thought_says_so(monkeypatch):
+    from services.ai.thinking import ThoughtOnly
+    chunks = [f"data: {json.dumps({'choices': [{'delta': {'reasoning': 'Let me check the OR plane…'}}]})}"] * 3
+    client = _Client(_Resp(chunks + ["data: [DONE]"]))
+    monkeypatch.setattr(agent_stream.httpx, "AsyncClient", lambda **kw: client)
+    with pytest.raises(ThoughtOnly):
+        _ = [e async for e in stream_agent(_qwen(), [{"role": "user", "content": "q"}], TOOLS, 2048)]
+
+
+@pytest.mark.asyncio
+async def test_other_models_get_nothing_extra(monkeypatch):
+    client = _Client(_Resp([f"data: {json.dumps({'choices': [{'delta': {'content': 'x'}}]})}"]))
+    monkeypatch.setattr(agent_stream.httpx, "AsyncClient", lambda **kw: client)
+    _ = [e async for e in stream_agent(_qwen("gpt-4o-mini"), [{"role": "user", "content": "q"}], None, 2048)]
+    assert "chat_template_kwargs" not in client.payload and client.payload["max_tokens"] == 2048
+
+
+def test_one_shot_calls_think_only_with_room():
+    from services.ai import thinking
+    assert thinking.one_shot_extras("Qwen/Qwen3.8-27B", 1500) == {"chat_template_kwargs": {"enable_thinking": False}}
+    assert thinking.one_shot_extras("Qwen/Qwen3.8-27B", 30000) == {}       # a worksheet exercise
+    assert thinking.one_shot_extras("claude-haiku", 1500) == {}

@@ -698,7 +698,8 @@ def answer_key(html: str, units: list[dict]) -> str:
 # ── the AI check (Phase 2): a second, blind solve compared with the note ──────
 
 AI_CHECK = "AI check:"
-CHECK_OUTPUT_CAP = 3000
+#: room for a thinking model to think and still answer (Qwen3 thinks first)
+CHECK_OUTPUT_CAP = 8000
 #: how close two numbers must be to be the same answer (rounding in the steps)
 NUMBER_TOLERANCE = 0.02
 

@@ -370,10 +370,13 @@ async def _stream_openai(client: httpx.AsyncClient, url: str, headers: dict,
         payload["tools"] = [_openai_tool(t) for t in tools]
     from services import nebius                     # HACKATHON-NEBIUS
     payload.update(nebius.chat_extras(url, max_tokens))
+    from services.ai import thinking
+    payload.update(thinking.agent_extras(model, max_tokens, tools))
     if any(host in url for host in ("openrouter.ai", "api.openai.com")):
         payload["stream_options"] = {"include_usage": True}
 
     pending: list[dict] = []
+    wrote = thought = False
     async with client.stream("POST", url, headers=headers, json=payload) as resp:
         if resp.status_code != 200:
             body = await resp.aread()
@@ -396,7 +399,10 @@ async def _stream_openai(client: httpx.AsyncClient, url: str, headers: dict,
 
             text = delta.get("content")
             if text:
+                wrote = True
                 yield {"type": "text", "content": text}
+            elif delta.get("reasoning") or delta.get("reasoning_content"):
+                thought = True
 
             for tc in delta.get("tool_calls", []) or []:
                 idx = tc.get("index", 0)
@@ -411,6 +417,11 @@ async def _stream_openai(client: httpx.AsyncClient, url: str, headers: dict,
                 if fn.get("arguments"):
                     slot["args"] += fn["arguments"]
 
+    # A thinking model that ran out of room before answering: say so, rather
+    # than a turn that ends with nothing (live: "The model returned nothing").
+    if thought and not wrote and not pending:
+        from services.ai.thinking import ThoughtOnly
+        raise ThoughtOnly()
     # OpenAI only completes tool calls at the end of the stream.
     for slot in pending:
         yield {"type": "tool_call", "id": slot["id"], "name": slot["name"],

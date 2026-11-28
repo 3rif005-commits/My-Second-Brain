@@ -344,6 +344,7 @@ export function InteractiveBlockCard({ block, index, onUpdate, onRemove }: Props
       const decoder = new TextDecoder();
       let buf = "";
       let html = "";
+      let failed = "";
 
       while (true) {
         const { done, value } = await reader.read();
@@ -358,12 +359,15 @@ export function InteractiveBlockCard({ block, index, onUpdate, onRemove }: Props
           try {
             const ev = JSON.parse(raw);
             if (ev.type === "text") html += ev.content;
+            // The server's reason (out of credit, a model that only thought…)
+            // was dropped and the card said "returned nothing" (live 2026-11-28).
+            else if (ev.type === "error" && ev.content) failed = String(ev.content);
           } catch { /* skip */ }
         }
       }
 
       const next = stripFences(html);
-      if (!next) throw new Error("The model returned nothing");
+      if (!next) throw new Error(failed || "The model returned nothing");
       // The model answered in words instead of code (e.g. it couldn't find the topic in your
       // notes): show what it said, keep the block as it was.
       if (!isBlockCode(next, detectKind(next))) {

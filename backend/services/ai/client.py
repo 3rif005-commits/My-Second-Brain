@@ -367,6 +367,8 @@ def _openai_compatible_complete(url: str, headers: dict, model: str,
         payload["reasoning"] = {"exclude": True}
     from services import nebius                     # HACKATHON-NEBIUS
     payload.update(nebius.no_thinking(url))
+    from services.ai import thinking
+    payload.update(thinking.one_shot_extras(model, max_tokens))
     # Only ask gateways known to accept it: a strict server rejects unknown
     # fields outright, and losing the call to get its token count is a bad deal.
     if "openrouter.ai" in url or "api.openai.com" in url:
