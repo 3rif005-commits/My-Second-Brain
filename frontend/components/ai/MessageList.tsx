@@ -32,6 +32,8 @@ export type StreamItem =
       inserts?: SourceInsert[];
       /** Where Insert put it; `undoNote` says why Undo could not. */
       inserted?: string; undoNote?: string;
+      /** Changes this answer made to the open note (lib/noteOps.ts), each kept or undone. */
+      noteOps?: { id: string; noteId: string; summary: string; state: "applied" | "kept" | "undone" | "failed"; error?: string }[];
       /** Where it ran and why (routing). `private`: written from private
        *  notes on the device — a later cloud turn gets a placeholder. */
       route?: RouteInfo; private?: boolean;

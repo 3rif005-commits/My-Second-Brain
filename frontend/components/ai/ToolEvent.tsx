@@ -25,6 +25,11 @@ const TOOL_ICONS: Record<string, string> = {
   "brain.get_backlinks":"🪞",
   "memory.remember":    "🧠",   // About you (Settings → About you)
   "web.search_web":     "🌐",   // HACKATHON-TAVILY: web research (Tavily)
+  // The open note, block by block (lib/noteOps.ts)
+  "note.insert":        "➕",
+  "note.replace":       "✏️",
+  "note.delete":        "➖",
+  "note.insert_live":   "📈",
 };
 
 export function ToolEvent({ tool, args, summary, deniedReason,

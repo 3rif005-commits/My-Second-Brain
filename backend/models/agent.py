@@ -141,3 +141,8 @@ class AgentRequest(BaseModel):
     # with (live 2026-11-28: with neither, "check this circuit" was a guess).
     block_code: str = Field(default="", max_length=60_000)
     note_context: str = Field(default="", max_length=12_000)
+    # Workspace only: the open note as the editor holds it now, one entry per
+    # block in page order — {id, depth, type, level?, text} — so the chat can see
+    # it and change it block by block (services/agent/note_tools.py).
+    # None: an older page that can't apply note operations (no note tools then).
+    note_outline: list[dict] | None = Field(default=None, max_length=3000)

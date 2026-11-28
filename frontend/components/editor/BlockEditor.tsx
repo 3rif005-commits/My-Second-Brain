@@ -187,6 +187,13 @@ export interface BlockEditorHandle {
   replaceSectionWithHtml: (headingId: string, html: string) => Promise<AnyBlock[]>;
   /** The editor's HTML of a block and its children. */
   blockHtml: (blockId: string) => Promise<string>;
+  // ── the chat's changes to the note (lib/noteOps.ts) ──
+  /** Parse HTML and put it before a block (the note's start); save; returns what landed. */
+  insertHtmlBefore: (blockId: string, html: string) => Promise<AnyBlock[]>;
+  /** Put these blocks back after (or before) a block — how a deletion is undone; save. */
+  insertBlocksAt: (blockId: string, blocks: AnyBlock[], where: "after" | "before") => AnyBlock[];
+  /** Remove these blocks (those still there); save. */
+  removeBlockIds: (blockIds: string[]) => void;
 }
 
 export type InteractiveView = "preview" | "code" | "split";
@@ -610,6 +617,25 @@ export const BlockEditor = forwardRef<BlockEditorHandle, BlockEditorProps>(
         const { insertedBlocks } = editor.replaceBlocks([blockId], sanitizeBlocks(blocks)) as { insertedBlocks: AnyBlock[] };
         saveNow();
         return insertedBlocks;
+      },
+      async insertHtmlBefore(blockId: string, html: string) {
+        const parsed = await parseDraftHtml(html);
+        if (!editor.getBlock(blockId) || !parsed.length) return [];
+        const inserted = editor.insertBlocks(parsed, blockId, "before") as AnyBlock[];
+        saveNow();
+        return inserted;
+      },
+      insertBlocksAt(blockId: string, blocks: AnyBlock[], where: "after" | "before") {
+        if (!editor.getBlock(blockId) || !blocks.length) return [];
+        const inserted = editor.insertBlocks(sanitizeBlocks(blocks), blockId, where) as AnyBlock[];
+        saveNow();
+        return inserted;
+      },
+      removeBlockIds(blockIds: string[]) {
+        const live = blockIds.filter((id) => editor.getBlock(id));
+        if (!live.length) return;
+        editor.removeBlocks(live);
+        saveNow();
       },
       async insertHtmlAfter(blockId: string, html: string) {
         const parsed = await parseDraftHtml(html);

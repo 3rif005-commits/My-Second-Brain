@@ -132,6 +132,13 @@ _TOOL_MIN_TIER: dict[str, Tier] = {
     "workspace.capture_clip":   Tier.INTERNAL_API,
     "workspace.capture_audio":  Tier.INTERNAL_API,
     "workspace.look_at":        Tier.INTERNAL_API,
+    # The open note, block by block (services/agent/note_tools.py). Never the
+    # database: each becomes a change in the open editor that the student keeps
+    # or undoes, so — like Insert — no approval before it is shown.
+    "note.insert":              Tier.INTERNAL_API,
+    "note.replace":             Tier.INTERNAL_API,
+    "note.delete":              Tier.INTERNAL_API,
+    "note.insert_live":         Tier.INTERNAL_API,
 }
 
 

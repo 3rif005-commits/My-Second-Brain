@@ -24,7 +24,7 @@ from services.agent.mcp_client import (
     McpServerConfig, discover_tools, call_tool as mcp_call_tool, log_tool_call
 )
 from services.agent import mcp_pins
-from services.agent import source_tools
+from services.agent import note_tools, source_tools
 from services.agent.model import get_provider
 from services.agent.permissions import (
     Deny, NeedsApproval, check as permission_check
@@ -156,8 +156,9 @@ block at the end of the user's latest message.
   marker, like [1] or [2][4]. Only use numbers that appear below.
 - For anything about the user's OTHER notes, use brain.search_brain / get_note
   and cite those notes by their deep_link.
-- Never edit or delete the open note with a tool: it is open in the editor.
-  Write the text in your reply instead — the user inserts it with one click.
+- Never edit or delete the open note with brain.* tools: it is open in the editor.
+  Change it with the note.* tools when you have them; otherwise write the text in
+  your reply — the user inserts it with one click.
 - To put something FROM a source into the note — a quote with its page, a
   table, a formula, a figure, a video frame, clip or audio — use the
   workspace.* source tools. Each returns a token like [[src:ab12cd]]: put the
@@ -210,7 +211,8 @@ def workspace_job_tool(jobs: list[dict]) -> dict:
 
 def _turn_context(skill_bodies: list[str], knowledge_xml: str,
                   workspace_sources: str | None = None,
-                  today: str | None = None) -> str:
+                  today: str | None = None,
+                  open_note: str | None = None) -> str:
     """The per-message part of a chat turn, in the order the system prompt
     used to carry it: skills, then retrieved material. `today` is here, not
     in the system prompt, so the cached prefix stays the same all day and
@@ -223,6 +225,9 @@ def _turn_context(skill_bodies: list[str], knowledge_xml: str,
         parts.append(knowledge_xml)
     if workspace_sources is not None:
         parts.append(f"<sources>\n{untrusted(workspace_sources) or '(none yet)'}\n</sources>")
+    if open_note is not None:
+        # The note beside the chat, as the editor holds it: what note.* ids point at.
+        parts.append(f"<open_note>\n{untrusted(open_note)}\n</open_note>")
     if not parts:
         return ""
     return "<turn_context>\n" + "\n\n".join(parts) + "\n</turn_context>"
@@ -495,6 +500,13 @@ async def _routed_turn(request: AgentRequest, user_id: str,
     citations: list[dict] = []
     workspace_sources = ""
     source_turn: source_tools.SourceTurn | None = None
+    # The open note, block by block (note_tools): only when the page sent its
+    # outline — an older page can't apply the operations — and the gate lets
+    # the note's own text go on this route.
+    note_turn: note_tools.NoteTurn | None = None
+    if workspace_note and request.note_outline is not None \
+            and privacy.check_note(workspace_note, ws_title):
+        note_turn = note_tools.NoteTurn(workspace_note, list(request.note_outline))
     if workspace_note:
         # Each passage only if the note it belongs to may go on this route.
         owners = ws_note_titles or {workspace_note: ws_title}
@@ -541,6 +553,8 @@ async def _routed_turn(request: AgentRequest, user_id: str,
     system_prompt += "\n\n" + TURN_CONTEXT_NOTICE + "\n\n" + UNTRUSTED_NOTICE
     if workspace_note:
         system_prompt += "\n\n" + WORKSPACE_NOTICE
+    if note_turn is not None:
+        system_prompt += "\n\n" + note_tools.NOTICE
     # About you (services/memory.py): in the system prompt, so it is cached
     # with the rest of it; personal, so never on a route below that ceiling.
     memory_rows = memory.available(user_id)
@@ -551,7 +565,8 @@ async def _routed_turn(request: AgentRequest, user_id: str,
     turn_context = _turn_context(
         [with_style(s.name, s.body) for s in matched], knowledge_xml,
         workspace_sources if workspace_note else None,
-        today=datetime.now(timezone.utc).strftime("%A %d %B %Y (UTC)"))
+        today=datetime.now(timezone.utc).strftime("%A %d %B %Y (UTC)"),
+        open_note=note_tools.render_outline(note_turn) if note_turn is not None else None)
     jobs: list[dict] = []
     if workspace_note:
         try:
@@ -592,6 +607,8 @@ async def _routed_turn(request: AgentRequest, user_id: str,
         all_tool_schemas = all_tool_schemas + [workspace_job_tool(jobs)]
     if source_turn is not None:
         all_tool_schemas = all_tool_schemas + source_tools.SCHEMAS
+    if note_turn is not None:
+        all_tool_schemas = all_tool_schemas + note_tools.SCHEMAS
     if memory_rows is not None:
         all_tool_schemas = all_tool_schemas + [memory.MEMORY_TOOL]
     all_tool_schemas = all_tool_schemas + [skill_drafts.PROPOSE_TOOL]
@@ -632,6 +649,7 @@ async def _routed_turn(request: AgentRequest, user_id: str,
             workspace_note=workspace_note,
             private_context=private_used,
             source_turn=source_turn,
+            note_turn=note_turn,
         ):
             yield ev
 
@@ -900,6 +918,7 @@ async def _stream_loop(
     workspace_note: str | None = None,
     private_context: bool = False,
     source_turn: "source_tools.SourceTurn | None" = None,
+    note_turn: "note_tools.NoteTurn | None" = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """The agent loop: stream a model turn, run whatever tools it asked for,
     feed the results back, and go round again until it answers in text.
@@ -1069,8 +1088,9 @@ async def _stream_loop(
                     and str(args.get("id") or args.get("note_id") or "") == workspace_note:
                 # Written under the editor, the change would be lost to the next
                 # autosave — or would silently replace what the user is typing.
-                _answer(slot, "Denied: that note is open in the editor. Write the "
-                              "new text in your reply — the user inserts it with one click.")
+                _answer(slot, "Denied: that note is open in the editor. Change it with the "
+                              "note.* tools (note.insert / note.replace / note.delete), or "
+                              "write the new text in your reply for the user to insert.")
                 yield _ev({"type": "tool_denied", "id": slot["id"], "tool": tool,
                            "reason": "this note is open in the editor — use Insert on my reply"})
                 continue
@@ -1083,6 +1103,13 @@ async def _stream_loop(
                     note_meta = get_note_meta(target_id, user_id)
                 except Exception:
                     note_meta = None
+
+            if tool in note_tools.NAMES and note_turn is None:
+                _answer(slot, "Denied: note tools work only beside the open note. Write the "
+                              "text in your reply instead.")
+                yield _ev({"type": "tool_denied", "id": slot["id"], "tool": tool,
+                           "reason": "no open note"})
+                continue
 
             if tool in source_tools.NAMES and source_turn is None:
                 _answer(slot, "Denied: source tools work only beside an open note.")
@@ -1165,8 +1192,12 @@ async def _stream_loop(
                     c for c in (cleaned if isinstance(cleaned, list) else []) if isinstance(c, str)))
             else:
                 insert = None
+                note_op = None
                 try:
-                    if tool in source_tools.NAMES:
+                    if tool in note_tools.NAMES:
+                        # No database write: the browser applies it as a proposal.
+                        result, note_op = note_tools.execute(tool, args, note_turn)
+                    elif tool in source_tools.NAMES:
                         import asyncio
                         result = await asyncio.to_thread(
                             source_tools.execute, tool, args, source_turn)
@@ -1181,6 +1212,11 @@ async def _stream_loop(
                         untrusted_context = True
                     else:
                         result = await execute_brain_tool(tool, args=args, user_id=user_id)
+                except note_tools.NoteOpError as e:
+                    _answer(slot, f"Not done: {e} Fix it and call the tool again.")
+                    yield _ev({"type": "tool_denied", "id": slot["id"], "tool": tool,
+                               "reason": str(e)})
+                    continue
                 except source_tools.SourceToolError as e:
                     _answer(slot, f"Error: {e}")
                     yield _ev({"type": "tool_denied", "id": slot["id"], "tool": tool,
@@ -1209,6 +1245,8 @@ async def _stream_loop(
                        "summary": summary, "data": result})
             if not tool.startswith("mcp.") and insert:
                 yield _ev({"type": "source_insert", **insert})
+            if not tool.startswith("mcp.") and note_op:
+                yield _ev({"type": "note_op", "id": slot["id"], **note_op})
 
         # Hand the round back to the model: its own tool_calls, then the
         # replies. Kept in the OpenAI shape whatever the provider is —

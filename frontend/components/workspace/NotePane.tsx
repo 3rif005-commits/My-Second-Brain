@@ -20,6 +20,10 @@ import { hasContent, textBlocks } from "./sendBlocks";
 import { quotedPassages, type Passage } from "./viewers/passageMarks";
 import { SOLVE_EVENT, checkSummary, needsOf, solveAll, unitPassages, type FillOutcome, type SolveProgress } from "@/lib/units";
 import { useNoteUnits } from "./useNoteUnits";
+import {
+  applyOp, noteOutline, registerNoteOps, undoOp, NOTE_OP_EVENT,
+  type Applied, type NoteOpStateDetail, type OpState, type OpTarget,
+} from "@/lib/noteOps";
 import { UnitMarks, UnitProgressLine } from "./UnitMarks";
 
 const BlockEditor = dynamic(
@@ -363,6 +367,60 @@ export function NotePane({
     return () => { applyRef.current = null; };
   }, [applyRef, collect, registerAnchors, persistApplied, finishApply, handleSave, note.id]);
 
+  // ── the chat's changes to this note (lib/noteOps.ts) ──
+  // Applied here, in the open editor, as proposals: tinted until kept or undone.
+  const appliedOps = useRef<Map<string, Applied>>(new Map());
+  const [pendingIds, setPendingIds] = useState<string[]>([]);
+  useEffect(() => {
+    const announce = (opId: string, state: OpState, error?: string) =>
+      window.dispatchEvent(new CustomEvent<NoteOpStateDetail>(NOTE_OP_EVENT,
+        { detail: { opId, noteId: note.id, state, error } }));
+    const tinted = () => setPendingIds([...appliedOps.current.values()].flatMap((a) =>
+      a.landed.length ? a.landed : []));
+    const target = () => editorRef.current as unknown as OpTarget | null;
+    return registerNoteOps(note.id, {
+      outline: () => noteOutline(editorRef.current?.getDocument() ?? []),
+      apply: async (op) => {
+        const t = target();
+        if (!t) { announce(op.id, "failed", "The note isn't open."); return; }
+        applyingRef.current = true;                 // the AI's writing, not the student's typing
+        try {
+          const a = await applyOp(t, op);
+          appliedOps.current.set(op.id, a);
+          userEditedRef.current = true;             // a later Insert appends, never replaces this
+          tinted();
+          if (a.landed[0]) editorRef.current?.scrollToBlock(a.landed[0]);
+          announce(op.id, "applied");
+        } catch (e) {
+          announce(op.id, "failed", e instanceof Error ? e.message : "It could not be applied.");
+        } finally {
+          setTimeout(() => { applyingRef.current = false; }, 400);
+        }
+      },
+      keep: (opId) => {
+        appliedOps.current.delete(opId);
+        tinted();
+        announce(opId, "kept");
+      },
+      undo: (opId) => {
+        const a = appliedOps.current.get(opId);
+        const t = target();
+        if (!a || !t) { announce(opId, "failed", "Nothing to undo — use Ctrl+Z in the note."); return; }
+        applyingRef.current = true;
+        try {
+          undoOp(t, a);
+          appliedOps.current.delete(opId);
+          tinted();
+          announce(opId, "undone");
+        } catch (e) {
+          announce(opId, "failed", e instanceof Error ? e.message : "It could not be undone.");
+        } finally {
+          setTimeout(() => { applyingRef.current = false; }, 400);
+        }
+      },
+    });
+  }, [note.id]);
+
   const handleBlocksApplied = useCallback((blocks: AnyBlock[]) => {
     registerAnchors(blocks, "replace");
     unitsRef.current.bindApplied(blocks);
@@ -506,6 +564,12 @@ export function NotePane({
               </button>
             );
           })}
+          {pendingIds.length > 0 && (
+            // The chat's proposed changes, tinted until kept or undone (not saved in the note).
+            <style>{pendingIds.map((id) => `[data-id="${CSS.escape(id)}"] > .bn-block-content`).join(",")
+              + "{background:color-mix(in srgb, var(--accent-500, #3b82f6) 9%, transparent);"
+              + "box-shadow:inset 3px 0 0 var(--accent-500, #3b82f6);border-radius:4px}"}</style>
+          )}
           <UnitMarks api={liveUnits} contentRef={contentRef} openKey={openUnit} setOpenKey={setOpenUnit}
             sourceTitle={(id) => sourceById.get(id)?.title ?? "source"}
             onOpenSource={(id, page) => onJump(id, page)} />

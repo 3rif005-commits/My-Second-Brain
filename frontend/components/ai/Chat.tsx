@@ -34,6 +34,8 @@ import type { SourceInsert } from "@/lib/sourceInserts";
 import { getQuote, priceLine, queueJob, tonight, type BgJob } from "@/lib/backgroundJobs";
 import { offerDraft, stageDraft, undoDraft, type NoteDraft } from "@/lib/noteDraft";
 import { SOLVE_EVENT } from "@/lib/units";
+import { noteOpsFor, NOTE_OP_EVENT, type NoteOp, type NoteOpStateDetail } from "@/lib/noteOps";
+import { NoteOpsReview } from "./NoteOpsReview";
 import type { SkillDraftProposal } from "@/lib/skills";
 
 const ACCEPTED_EXT = ACCEPTED_WORKSPACE_FILES.split(",");
@@ -392,6 +394,19 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
       : { release: item.withheld.map((w) => w.id) });
   }
 
+  // A change the chat made to the open note was applied, kept, undone or failed.
+  useEffect(() => {
+    const on = (e: Event) => {
+      const d = (e as CustomEvent<NoteOpStateDetail>).detail;
+      if (!d) return;
+      setItems((prev) => prev.map((it) => it.kind === "assistant" && it.noteOps?.some((o) => o.id === d.opId)
+        ? { ...it, noteOps: it.noteOps.map((o) => o.id === d.opId ? { ...o, state: d.state, error: d.error } : o) }
+        : it));
+    };
+    window.addEventListener(NOTE_OP_EVENT, on);
+    return () => window.removeEventListener(NOTE_OP_EVENT, on);
+  }, []);
+
   const patchItem = (id: string, fn: (it: StreamItem) => StreamItem) =>
     setItems((prev) => prev.map((it) => (it.id === id ? fn(it) : it)));
   const patchJob = (id: string, fn: (j: PanelJob) => PanelJob) =>
@@ -453,7 +468,10 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
           approvals: opts.approvals ?? [],
           messages: history(query, opts.beforeId),
           ...(opts.where ? { surface: "workspace", current_note_id: opts.where.noteId,
-                             session_note_ids: opts.where.sessionNoteIds ?? [] } : {}),
+                             session_note_ids: opts.where.sessionNoteIds ?? [],
+                             // The open note as its editor holds it: what the chat's note.*
+                             // tools address. Left out when the note isn't open here.
+                             note_outline: noteOpsFor(opts.where.noteId)?.outline() } : {}),
           ...(opts.job ? { job: opts.job.skill, focus: opts.job.focus } : {}),
         }),
       });
@@ -504,6 +522,16 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
           } else if ((ev.type === "context" || ev.type === "citations") && ev.citations) {
             patchItem(assistantId, (it) => it.kind === "assistant"
               ? { ...it, citations: ev.citations as Citation[] } : it);
+          } else if (ev.type === "note_op") {
+            // A change to the open note: applied in its editor as a proposal.
+            const op = ev as unknown as NoteOp;
+            const entry = { id: op.id, noteId: op.note_id, summary: op.summary, state: "applied" as const };
+            patchItem(assistantId, (it) => it.kind === "assistant"
+              ? { ...it, noteOps: [...(it.noteOps ?? []), entry] } : it);
+            const h = noteOpsFor(op.note_id);
+            if (h) void h.apply(op);
+            else patchItem(assistantId, (it) => it.kind === "assistant" ? { ...it, noteOps: (it.noteOps ?? [])
+              .map((o) => o.id === op.id ? { ...o, state: "failed" as const, error: "Open the note to apply it." } : o) } : it);
           } else if (ev.type === "source_insert") {
             // A source tool's block: the answer's [[src:…]] token stands for it.
             patchItem(assistantId, (it) => it.kind === "assistant"
@@ -1014,6 +1042,7 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
               />
             )}
             renderAnswerActions={(it) => {
+              if (it.noteOps?.length) return <NoteOpsReview ops={it.noteOps} />;
               // An answer from sources can go into a note, like a job's result.
               const to = pageNoteId ?? it.scopeNoteId;
               if (!it.scopeNoteId || !to) return null;
