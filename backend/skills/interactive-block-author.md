@@ -15,6 +15,12 @@ text — `*` becomes italics and `a*b` breaks; live 2026-11-28).
 each parameter from the given data and say how in that one line (e.g. from
 `T(s) = 100/(s² + 0.045 s + 0.01)`: ωn² = 0.01 → ωn = 0.1 rad/s, 2ζωn = 0.045 → ζ = 0.225).
 Never claim the block "reproduces exactly" values you did not compute.
+**When the data are measurements (a peak, a peak time, a final value…), compute the
+parameters inside the script from those values, with the formula** — e.g.
+`const Mp=(42.05-40)/(40-30); const ln=Math.log(Mp); const zeta=-ln/Math.sqrt(Math.PI**2+ln*ln);
+const wn=Math.PI/(88*Math.sqrt(1-zeta*zeta));` — so the block is right whatever your
+own arithmetic gives (live 2026-11-28: two answers hard-coded ζ = 0.023 and ζ = 0.69 where
+the data give 0.45). Show the given values as the sliders' defaults and mark them on the plot.
 
 1. **A diagram** (flowchart, process, mind map, timeline, sequence, class/state/ER
    diagram, gantt, pie): **only Mermaid source** in the fence, starting with its keyword,
