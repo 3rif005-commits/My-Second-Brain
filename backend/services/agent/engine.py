@@ -740,6 +740,14 @@ async def run_interactive_turn(
             + context[:10_000])
     if before is not None:
         system_prompt += "\n\n" + _circuit_brief(before)
+        if before["ok"] and _only_a_check(request.query):
+            # Code has proved it right: no model to ask, nothing to wait for
+            # (live 2026-11-28: asked again, the model wrote a wrong version
+            # after a minute and the right one had to be kept anyway).
+            yield _ev({"type": "text", "content": code})
+            yield _ev({"type": "check", **_circuit_report(before, before, True)})
+            yield _ev({"type": "done", "thread_id": thread_id, "message_id": message_id})
+            return
 
     try:
         provider = get_provider(request.mode, task="chat", user_id=user_id)
@@ -828,6 +836,17 @@ async def run_interactive_turn(
         # Every model in the chain failed: say which, and why (each one).
         yield _ev({"type": "error", "content": " · ".join(failures)[:600]})
     yield _ev({"type": "done", "thread_id": thread_id, "message_id": message_id})
+
+
+_CHECK_WORDS = re.compile(r"\b(check|verify|validate|correct|wrong|right|mistakes?|errors?|ok|fine)\b", re.I)
+_CHANGE_WORDS = re.compile(r"\b(add|remove|delete|change|make|colou?r|style|bigger|smaller|rename|move|"
+                           r"redraw|rearrange|layout|label|font|replace|use|show|draw)\b", re.I)
+
+
+def _only_a_check(query: str) -> bool:
+    """"I think the diagram is wrong, can you check it" — a question about the
+    block, not a change to it."""
+    return bool(_CHECK_WORDS.search(query or "")) and not _CHANGE_WORDS.search(query or "")
 
 
 def _fenceless(text: str) -> str:

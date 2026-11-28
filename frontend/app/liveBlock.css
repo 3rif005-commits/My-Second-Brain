@@ -383,6 +383,8 @@
   color: var(--blk-orange-text);
 }
 .sb-live-note.sb-live-error { color: var(--blk-red-text); }
+/* A circuit checked by code and found right (or fixed): good news is green, not a warning. */
+.sb-live-note.sb-live-ok { color: var(--blk-green-text); }
 
 /* Caption (Notion: 14px/19.6px, padding 6px 0 6px 2px, secondary grey). */
 .sb-live-caption {

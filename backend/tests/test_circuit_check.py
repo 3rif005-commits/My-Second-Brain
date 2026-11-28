@@ -87,7 +87,7 @@ def _registry():
         tools=None, priority=5, source_path=Path("/fake"))})
 
 
-def _run(code, replies):
+def _run(code, replies, ask="i think the diagram is wrong can you check it"):
     """Run the block author with a fake model answering `replies` in turn."""
     calls = []
 
@@ -100,7 +100,7 @@ def _run(code, replies):
         return gen()
 
     from services.agent.engine import run_interactive_turn
-    req = AgentRequest(messages=[ChatMessage(role="user", content="check it")], query="check it",
+    req = AgentRequest(messages=[ChatMessage(role="user", content=ask)], query=ask,
                        mode=Mode.API, surface="interactive", block_code=code,
                        note_context="Exercise 1. " + Q)
     prov = Provider(provider="openai_compatible", api_key="k", base_url="https://x/v1",
@@ -117,8 +117,14 @@ async def _collect(ait):
     return [x async for x in ait]
 
 
+def test_checking_a_right_diagram_needs_no_model():
+    text, check, calls = _run(RIGHT, [])
+    assert text == RIGHT and check["ok"] is True and calls == []
+    assert check["content"].startswith("Checked on every input: the diagram is right")
+
+
 def test_a_right_diagram_is_never_replaced_by_a_wrong_one():
-    text, check, calls = _run(RIGHT, [WRONG, WRONG])        # the model "fixes" it twice, wrongly
+    text, check, calls = _run(RIGHT, [WRONG, WRONG], ask="make the gates bigger")
     assert text == RIGHT and check["ok"] is True
     assert "kept as it was" in check["content"]
     brief = calls[0]["messages"][0]["content"]
@@ -193,3 +199,11 @@ def test_when_every_provider_fails_each_one_is_named():
         events = asyncio.run(_collect(run_interactive_turn(req, user_id="u", skill_registry=_registry())))
     errors = [e["content"] for e in events if e["type"] == "error"]
     assert errors == ["AI Grid (Qwen/Qwen3.8-27B): LLM error 500"]
+
+
+def test_what_counts_as_only_a_check():
+    from services.agent.engine import _only_a_check
+    assert _only_a_check("i think yhr digram is wrong can you chek it")       # "wrong" is enough
+    assert _only_a_check("is this right?")
+    assert not _only_a_check("make the labels bigger")
+    assert not _only_a_check("check it and add NOT gates")

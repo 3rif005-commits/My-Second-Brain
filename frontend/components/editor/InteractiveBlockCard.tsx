@@ -658,7 +658,7 @@ export function InteractiveBlockCard({ block, index, onUpdate, onRemove, getCont
       ) : null}
 
       {checked && !error ? (
-        <p className={`sb-live-note${checked.ok ? "" : " sb-live-error"}`} role="status"
+        <p className={`sb-live-note${checked.ok ? " sb-live-ok" : " sb-live-error"}`} role="status"
           data-testid="live-circuit-check">
           {checked.content}
         </p>
