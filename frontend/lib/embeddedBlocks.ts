@@ -59,7 +59,10 @@ export function restoreEmbeddedBlocks(blocks: AnyBlock[], embedded: AnyBlock[][]
   return walk(blocks);
 }
 
-const MERMAID_FIRST = /^\s*(flowchart|graph|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|gantt|pie|mindmap|timeline|journey|quadrantChart|gitGraph|xychart-beta|sankey-beta|block-beta)\b/;
+/** HTML that is a page to run, not a snippet to read: it styles, scripts or draws. */
+const LIVE_PAGE = /<(script|style|canvas|svg)\b/i;
+
+const MERMAID_FIRST =/^\s*(flowchart|graph|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|gantt|pie|mindmap|timeline|journey|quadrantChart|gitGraph|xychart-beta|sankey-beta|block-beta)\b/;
 
 /** An AI answer's Mermaid code block → the live diagram block, as the
  *  backend's skill_html.diagrams does. The second net for a diagram the
@@ -71,6 +74,15 @@ export function mermaidToDiagrams(blocks: AnyBlock[]): AnyBlock[] {
       const code = Array.isArray(b.content) ? b.content.map((c: AnyBlock) => c?.text ?? "").join("") : "";
       if (MERMAID_FIRST.test(code)) {
         return { type: "interactive", props: { title: "Diagram", html: code.trim() }, children: [] };
+      }
+    }
+    // A chat answer's live page (```html with a style, a script or a canvas) → the live
+    // block. Before, the chat had no way to make one: "make an html block and write this
+    // code there" inserted it as text (live 2026-11-28). A plain HTML snippet stays code.
+    if (b?.type === "codeBlock" && b.props?.language === "html") {
+      const code = Array.isArray(b.content) ? b.content.map((c: AnyBlock) => c?.text ?? "").join("") : "";
+      if (LIVE_PAGE.test(code)) {
+        return { type: "interactive", props: { title: "Interactive", html: code.trim(), view: "preview" }, children: [] };
       }
     }
     return Array.isArray(b?.children) && b.children.length ? { ...b, children: walk(b.children) } : b;

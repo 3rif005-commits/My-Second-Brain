@@ -4,11 +4,20 @@ description: Use when generating an interactive HTML/JS block — simulation, qu
 priority: 4
 ---
 
-When asked to generate an interactive block, output ONE of these, with nothing
-else around it (no explanation, no code fences):
+When asked to generate an interactive block, output ONE of these, **inside one code
+fence** — ```` ```mermaid ```` for a diagram, ```` ```html ```` for everything else.
+In a block's own Ask AI, nothing else around the fence. In the chat, at most one
+short line before it saying what it shows: the chat turns that fence into a live
+block when it is inserted into the note (without the fence the chat reads the code as
+text — `*` becomes italics and `a*b` breaks; live 2026-11-28).
+
+**The numbers come from the note and its sources, computed, never assumed.** Derive
+each parameter from the given data and say how in that one line (e.g. from
+`T(s) = 100/(s² + 0.045 s + 0.01)`: ωn² = 0.01 → ωn = 0.1 rad/s, 2ζωn = 0.045 → ζ = 0.225).
+Never claim the block "reproduces exactly" values you did not compute.
 
 1. **A diagram** (flowchart, process, mind map, timeline, sequence, class/state/ER
-   diagram, gantt, pie): output **only Mermaid source**, starting with its keyword,
+   diagram, gantt, pie): **only Mermaid source** in the fence, starting with its keyword,
    e.g. `flowchart LR`, `mindmap`, `timeline`, `sequenceDiagram`. Prefer this for
    anything that is boxes and arrows — it is short and always renders cleanly.
 2. **A 3D model or scene**: a self-contained HTML snippet whose module script calls
