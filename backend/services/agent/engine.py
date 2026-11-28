@@ -747,65 +747,86 @@ async def run_interactive_turn(
         yield _ev({"type": "error", "content": str(e)})
         yield _ev({"type": "done", "thread_id": thread_id, "message_id": message_id})
         return
+    # The rest of the chain, for when this one fails before writing anything.
+    from services.agent.model import usable_providers
+    chain = [provider] + ([p for p in usable_providers(user_id) if p is not provider
+                           and (p.provider, p.model, p.base_url) != (provider.provider, provider.model,
+                                                                      provider.base_url)]
+                          if request.mode != Mode.LOCAL else [])
 
     messages_payload = [{"role": "system", "content": system_prompt}]
     messages_payload += [m.model_dump() for m in request.messages]
-    who = f"{provider.label or provider.provider} ({provider.model})"
-    logger.info("interactive block: %s at %s%s", who,
-                (provider.base_url or provider.provider).split("//")[-1].split("/")[0],
-                "" if before is None else f", circuit {'right' if before['ok'] else 'wrong'} before")
+    failures: list[str] = []
 
-    async def write(payload: list[dict], think: bool | None) -> str:
-        out: list[str] = []
-        async for ev in stream_agent(provider, payload, tools=None,
-                                     max_tokens=8192 if think else 4096, think=think):
-            if ev["type"] == "text":
-                out.append(ev["content"])
-        return "".join(out)
+    succeeded = False
+    for provider in chain:
+        who = f"{provider.label or provider.provider} ({provider.model})"
+        logger.info("interactive block: %s at %s%s", who,
+                    (provider.base_url or provider.provider).split("//")[-1].split("/")[0],
+                    "" if before is None else f", circuit {'right' if before['ok'] else 'wrong'} before")
+        wrote = False
 
-    with usage_log.annotate(surface="interactive", job="agent",
-                            trigger="user", user_id=user_id), \
-         budget_guard.limit(settings.max_usd_per_run or None), \
-         usage_log.track(provider.provider, provider.model,
-                         estimate_chars=(_history_chars(messages_payload), 0)):
-        try:
-            if before is None:
-                # No tools on this surface: an interactive block is one HTML
-                # document, and the only thing that can go wrong with a tool
-                # here is that the model reaches for one.
-                async for ev in stream_agent(provider, messages_payload,
-                                             tools=None, max_tokens=4096):
-                    if ev["type"] == "text":
-                        yield _ev({"type": "text", "content": ev["content"]})
-            else:
-                # A circuit: reason about it (thinking on), then check the result.
-                result = _fenceless(await write(messages_payload, think=True))
-                after = circuit_check.check(context, result) if result else None
-                if result and after is not None and not after["ok"]:
-                    again = _fenceless(await write(messages_payload + [
-                        {"role": "assistant", "content": result},
-                        {"role": "user", "content": (
-                            "Checked by code on every input, that diagram is still wrong:\n- "
-                            + "\n- ".join(after["lines"])
-                            + "\nReturn the corrected Mermaid code only.")}], think=True))
-                    second = circuit_check.check(context, again) if again else None
-                    if second is not None and (second["ok"] or len(second["lines"]) < len(after["lines"])):
-                        result, after = again, second
-                rejected = bool(result) and before["ok"] and (after is None or not after["ok"])
-                if not result or rejected or after is None:
-                    # Never replace a right drawing with a wrong (or unreadable) one.
-                    final, final_check = code, before
+        async def write(payload: list[dict], think: bool | None) -> str:
+            out: list[str] = []
+            async for ev in stream_agent(provider, payload, tools=None,
+                                         max_tokens=8192 if think else 4096, think=think):
+                if ev["type"] == "text":
+                    out.append(ev["content"])
+            return "".join(out)
+
+        with usage_log.annotate(surface="interactive", job="agent",
+                                trigger="user", user_id=user_id), \
+             budget_guard.limit(settings.max_usd_per_run or None), \
+             usage_log.track(provider.provider, provider.model,
+                             estimate_chars=(_history_chars(messages_payload), 0)):
+            try:
+                if before is None:
+                    # No tools on this surface: an interactive block is one HTML
+                    # document, and the only thing that can go wrong with a tool
+                    # here is that the model reaches for one.
+                    async for ev in stream_agent(provider, messages_payload,
+                                                 tools=None, max_tokens=4096):
+                        if ev["type"] == "text":
+                            wrote = True
+                            yield _ev({"type": "text", "content": ev["content"]})
                 else:
-                    final, final_check = result, after
-                yield _ev({"type": "text", "content": final})
-                yield _ev({"type": "check", **_circuit_report(before, final_check, final == code,
-                                                              rejected)})
-        except Exception as e:                          # noqa: BLE001
-            # Name the model: "All connection attempts failed" alone didn't say
-            # which provider could not be reached (live 2026-11-28).
-            logger.warning("interactive block on %s failed: %r", who, e)
-            yield _ev({"type": "error", "content": f"{who}: {str(e) or type(e).__name__}"[:300]})
+                    # A circuit: reason about it (thinking on), then check the result.
+                    result = _fenceless(await write(messages_payload, think=True))
+                    after = circuit_check.check(context, result) if result else None
+                    if result and after is not None and not after["ok"]:
+                        again = _fenceless(await write(messages_payload + [
+                            {"role": "assistant", "content": result},
+                            {"role": "user", "content": (
+                                "Checked by code on every input, that diagram is still wrong:\n- "
+                                + "\n- ".join(after["lines"])
+                                + "\nReturn the corrected Mermaid code only.")}], think=True))
+                        second = circuit_check.check(context, again) if again else None
+                        if second is not None and (second["ok"] or len(second["lines"]) < len(after["lines"])):
+                            result, after = again, second
+                    rejected = bool(result) and before["ok"] and (after is None or not after["ok"])
+                    if not result or rejected or after is None:
+                        # Never replace a right drawing with a wrong (or unreadable) one.
+                        final, final_check = code, before
+                    else:
+                        final, final_check = result, after
+                    wrote = True
+                    yield _ev({"type": "text", "content": final})
+                    yield _ev({"type": "check", **_circuit_report(before, final_check, final == code,
+                                                                  rejected)})
+                succeeded = True
+                break
+            except Exception as e:                          # noqa: BLE001
+                # Name the model: "All connection attempts failed" alone didn't say
+                # which provider could not be reached (live 2026-11-28).
+                logger.warning("interactive block on %s failed: %r", who, e)
+                failures.append(f"{who}: {str(e) or type(e).__name__}"[:300])
+                if wrote:                                   # half a block can't be retried
+                    break
+                continue
 
+    if not succeeded and failures:
+        # Every model in the chain failed: say which, and why (each one).
+        yield _ev({"type": "error", "content": " · ".join(failures)[:600]})
     yield _ev({"type": "done", "thread_id": thread_id, "message_id": message_id})
 
 

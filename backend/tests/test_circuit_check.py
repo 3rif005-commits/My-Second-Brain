@@ -143,3 +143,53 @@ def test_a_failed_fix_gets_one_repair_with_the_computed_problems():
 def test_other_blocks_stream_as_before_without_a_check():
     text, check, calls = _run("<p>quiz</p>", ["<p>new quiz</p>"])
     assert text == "<p>new quiz</p>" and check is None and calls[0]["think"] is None
+
+
+def test_a_provider_that_fails_before_writing_hands_over_to_the_next():
+    # Live 2026-11-28: AI Grid's gateway could not reach its own model server (500).
+    from services.agent.engine import run_interactive_turn
+    grid = Provider(provider="openai_compatible", api_key="k", base_url="https://grid/v1",
+                    chat_model="Qwen/Qwen3.8-27B", label="AI Grid", capabilities={"text"})
+    other = Provider(provider="openai_compatible", api_key="k", base_url="https://other/v1",
+                     chat_model="other-model", label="Other", capabilities={"text"})
+    used = []
+
+    def stream(provider, messages, tools=None, max_tokens=2048, think=None):
+        used.append(provider.label)
+
+        async def gen():
+            if provider is grid:
+                raise RuntimeError("LLM error 500: Cannot connect to host")
+            yield {"type": "text", "content": RIGHT}
+        return gen()
+
+    req = AgentRequest(messages=[ChatMessage(role="user", content="check it")], query="check it",
+                       mode=Mode.API, surface="interactive", block_code=WRONG, note_context=Q)
+    with patch("services.agent.engine.get_provider", return_value=grid), \
+         patch("services.agent.model.usable_providers", return_value=[grid, other]), \
+         patch("services.agent.engine.stream_agent", side_effect=stream):
+        events = asyncio.run(_collect(run_interactive_turn(req, user_id="u", skill_registry=_registry())))
+    assert used == ["AI Grid", "Other"]
+    assert "".join(e["content"] for e in events if e["type"] == "text") == RIGHT
+    assert not [e for e in events if e["type"] == "error"]
+
+
+def test_when_every_provider_fails_each_one_is_named():
+    from services.agent.engine import run_interactive_turn
+    grid = Provider(provider="openai_compatible", api_key="k", base_url="https://grid/v1",
+                    chat_model="Qwen/Qwen3.8-27B", label="AI Grid", capabilities={"text"})
+
+    def stream(provider, messages, tools=None, max_tokens=2048, think=None):
+        async def gen():
+            raise RuntimeError("LLM error 500")
+            yield {}
+        return gen()
+
+    req = AgentRequest(messages=[ChatMessage(role="user", content="a quiz")], query="a quiz",
+                       mode=Mode.API, surface="interactive")
+    with patch("services.agent.engine.get_provider", return_value=grid), \
+         patch("services.agent.model.usable_providers", return_value=[grid]), \
+         patch("services.agent.engine.stream_agent", side_effect=stream):
+        events = asyncio.run(_collect(run_interactive_turn(req, user_id="u", skill_registry=_registry())))
+    errors = [e["content"] for e in events if e["type"] == "error"]
+    assert errors == ["AI Grid (Qwen/Qwen3.8-27B): LLM error 500"]

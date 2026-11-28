@@ -53,3 +53,12 @@ def get_provider(mode: Mode, task: Literal["chat", "classify"] = "chat",
         + ". Add an Anthropic, OpenRouter or OpenAI key, or switch this thread "
           "to Local mode."
     )
+
+
+def usable_providers(user_id: str | None = None) -> list[Provider]:
+    """Every provider that can serve a no-tool agent turn, best first — the
+    fallback chain for a block's Ask AI (live 2026-11-28: AI Grid's own gateway
+    could not reach its model server, and the block AI had no second choice).
+    The local model is left out: it is the laptop's, unreachable from a server."""
+    return [p for p in candidates("chat", user_id or "")
+            if p.provider in AGENT_DIALECTS and p.provider != "local" and p.api_key]
