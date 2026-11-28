@@ -80,6 +80,9 @@ class SourceTurn:
         """A source by its id, or by the id's first characters (the excerpts
         show `src=` and eight characters, to keep the prompt short)."""
         ref = str(ref or "").strip().lower()
+        # The prompt shows sources as `src=721fe376`, and a model copies it whole
+        # (live 2026-11-28, Qwen: "No source src=721fe376", then it gave up).
+        ref = re.sub(r"^\[?\s*(?:src|source|id)\s*[=:]\s*", "", ref).strip("[]\"' ")
         if not ref:
             raise SourceToolError("source_id is required — take it from src= in the "
                                   "excerpts or from workspace.list_sources.")

@@ -84,6 +84,13 @@ def test_a_source_is_found_by_the_short_id_the_excerpts_show(db):
         _turn().source(FOREIGN)                       # out of scope
 
 
+def test_a_source_id_copied_with_its_src_prefix_still_works(db):
+    # Live 2026-11-28 (Qwen): source_id "src=721fe376", denied, and the turn gave up.
+    turn = source_tools.SourceTurn(note_ids=[NOTE], user_id=U)
+    for ref in (f"src={PDF[:8]}", f"SRC = {PDF[:8]}", f"[src={PDF[:8]}]", f"source:{PDF}"):
+        assert turn.source(ref)["id"] == PDF
+
+
 def test_find_elements_gives_text_versions_not_pixels(db):
     out = source_tools.find_elements({"source_id": PDF}, _turn())
     types = {e["type"]: e for e in out["elements"]}
