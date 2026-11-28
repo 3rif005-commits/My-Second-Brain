@@ -35,6 +35,11 @@ from services.ai.providers import Provider
 from services import privacy
 
 _TIMEOUT = 300
+#: A gateway that drops a new connection (AI Grid, live 2026-11-28) hung for the
+#: kernel's ~2 min SYN retries before failing. Give up on a connect in 15 s and
+#: try again: a dropped connection usually goes through on the next attempt.
+_CONNECT_TIMEOUT = 15
+_CONNECT_RETRIES = 2
 
 ANTHROPIC_DIALECT = {"anthropic"}
 
@@ -445,7 +450,9 @@ async def stream_agent(p: Provider, messages: list[dict],
                        max_tokens: int = 2048) -> AsyncIterator[dict[str, Any]]:
     """One model turn for the agent loop, as provider-agnostic events."""
     privacy.check_provider(p)
-    async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+    async with httpx.AsyncClient(
+            timeout=httpx.Timeout(_TIMEOUT, connect=_CONNECT_TIMEOUT),
+            transport=httpx.AsyncHTTPTransport(retries=_CONNECT_RETRIES)) as client:
         if p.provider == "anthropic":
             async for ev in _stream_anthropic(client, p, messages, tools or [],
                                               max_tokens):

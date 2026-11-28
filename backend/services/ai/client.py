@@ -27,6 +27,11 @@ from services.ai.providers import Provider
 from services import privacy
 
 _TIMEOUT = 300
+#: A gateway that drops a new connection (AI Grid, live 2026-11-28) hung for the
+#: kernel's ~2 min SYN retries before failing. Give up on a connect in 15 s and
+#: try again: a dropped connection usually goes through on the next attempt.
+_CONNECT_TIMEOUT = 15
+_CONNECT_RETRIES = 2
 
 
 def _anthropic_usage(data: dict) -> None:
@@ -294,10 +299,10 @@ def _complete_inner(p: Provider, messages: list[dict], max_tokens: int) -> str:
         return _anthropic_complete(p, messages, max_tokens)
 
     if p.provider in ("openai", "openai_compatible"):
-        return _openai_compatible_complete(
+        return _with_connect_retries(lambda: _openai_compatible_complete(
             _openai_url(p), {"Authorization": f"Bearer {p.api_key}",
                              "Content-Type": "application/json"},
-            p.model, messages, max_tokens)
+            p.model, messages, max_tokens))
 
     if p.provider == "local":
         ep = _local_endpoint()
@@ -305,6 +310,17 @@ def _complete_inner(p: Provider, messages: list[dict], max_tokens: int) -> str:
             ep["url"], ep["headers"], ep["model"], messages, max_tokens)
 
     raise RuntimeError(f"Unknown provider: {p.provider}")
+
+
+def _with_connect_retries(call):
+    """Run `call` again when the connection never opened: nothing was sent or
+    billed, and a gateway that dropped one connection usually takes the next."""
+    for attempt in range(_CONNECT_RETRIES + 1):
+        try:
+            return call()
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            if attempt == _CONNECT_RETRIES:
+                raise
 
 
 def _anthropic_complete(p: Provider, messages: list[dict], max_tokens: int) -> str:
@@ -319,7 +335,7 @@ def _anthropic_complete(p: Provider, messages: list[dict], max_tokens: int) -> s
         "POST", _ANTHROPIC_URL,
         headers=_anthropic_headers(p),
         json=_anthropic_payload(p, messages, max_tokens, stream=True),
-        timeout=_TIMEOUT,
+        timeout=httpx.Timeout(_TIMEOUT, connect=_CONNECT_TIMEOUT),
     ) as resp:
         if resp.status_code != 200:
             raise _anthropic_error(resp.status_code, resp.read())
@@ -378,7 +394,7 @@ def _openai_compatible_complete(url: str, headers: dict, model: str,
     with httpx.stream(
         "POST", url, headers=headers,
         json=payload,
-        timeout=_TIMEOUT,
+        timeout=httpx.Timeout(_TIMEOUT, connect=_CONNECT_TIMEOUT),
     ) as resp:
         resp.raise_for_status()
         for line in resp.iter_lines():
@@ -447,7 +463,7 @@ async def _stream_inner(p: Provider, messages: list[dict],
         return
 
     if p.provider == "anthropic":
-        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(_TIMEOUT, connect=_CONNECT_TIMEOUT), transport=httpx.AsyncHTTPTransport(retries=_CONNECT_RETRIES)) as client:
             async with client.stream(
                 "POST", _ANTHROPIC_URL,
                 headers=_anthropic_headers(p),
@@ -478,7 +494,7 @@ async def _stream_inner(p: Provider, messages: list[dict],
                    "Content-Type": "application/json"}
         model = p.model
 
-    async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(_TIMEOUT, connect=_CONNECT_TIMEOUT), transport=httpx.AsyncHTTPTransport(retries=_CONNECT_RETRIES)) as client:
         async with client.stream(
             "POST", url, headers=headers,
             json={"model": model, "messages": _to_openai_messages(messages),

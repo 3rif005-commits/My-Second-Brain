@@ -14,7 +14,7 @@ from fastapi.responses import StreamingResponse
 
 from models.agent import AgentRequest, Mode
 from routers.ingest import get_user_id  # JWT helper, already exists
-from services.agent.engine import run_turn
+from services.agent.engine import run_interactive_turn, run_turn
 from services.agent.skills import SkillRegistry
 from services.database import get_supabase
 
@@ -38,6 +38,17 @@ async def agent_endpoint(
 ):
     user_id = get_user_id(authorization)
     registry = _get_registry()
+
+    # A diagram's or a page block's "Ask AI": the block author, no tools, no
+    # thread. It went through the chat turn (skills, web search, a thread per
+    # request) — live 2026-11-28 Qwen searched the web to check a PLA diagram,
+    # and each extra round was another call that could fail.
+    if body.surface == "interactive":
+        async def block_stream():
+            async for ev in run_interactive_turn(body, user_id=user_id, skill_registry=registry):
+                yield "data: " + json.dumps(ev) + "\n\n"
+            yield "data: [DONE]\n\n"
+        return StreamingResponse(block_stream(), media_type="text/event-stream")
 
     thread_id = body.thread_id or str(uuid.uuid4())
     # Append user message to thread (or create thread). A replay of the same

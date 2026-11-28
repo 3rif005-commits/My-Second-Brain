@@ -345,3 +345,25 @@ def test_one_shot_calls_think_only_with_room():
     assert thinking.one_shot_extras("Qwen/Qwen3.8-27B", 1500) == {"chat_template_kwargs": {"enable_thinking": False}}
     assert thinking.one_shot_extras("Qwen/Qwen3.8-27B", 30000) == {}       # a worksheet exercise
     assert thinking.one_shot_extras("claude-haiku", 1500) == {}
+
+
+def test_a_dropped_connection_fails_fast_and_is_tried_again(monkeypatch):
+    # Live 2026-11-28: AI Grid dropped a new connection and the turn hung ~2 min.
+    import httpx as _httpx
+    from services.ai import client as ai_client
+    calls = []
+
+    def flaky():
+        calls.append(1)
+        if len(calls) < 3:
+            raise _httpx.ConnectError("All connection attempts failed")
+        return "ok"
+    assert ai_client._with_connect_retries(flaky) == "ok" and len(calls) == 3
+
+    seen = {}
+    monkeypatch.setattr(agent_stream.httpx, "AsyncClient", lambda **kw: seen.update(kw) or _Client(_Resp([])))
+    import asyncio
+    async def run():
+        return [e async for e in stream_agent(_qwen(), [{"role": "user", "content": "q"}], None, 100)]
+    asyncio.run(run())
+    assert seen["timeout"].connect == 15 and seen["transport"] is not None
