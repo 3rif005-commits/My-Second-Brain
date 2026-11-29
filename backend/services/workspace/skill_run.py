@@ -432,7 +432,10 @@ def produce_skill_result(note_id: str, user_id: str, name: str,
 
     rows = list(usage_log.RECENT)[mark:]
     spent = [r["estimated_usd"] for r in rows if r.get("estimated_usd") is not None]
-    extra = ({k: mapped[k] for k in ("kind", "units", "found", "solve")}
+    # A second map extends the plan: what it added, and where the new parts go
+    # (live 2026-11-29: dropped here, the card said "Found …" as if new).
+    extra = ({k: mapped[k] for k in ("kind", "units", "found", "solve", "extended", "before")
+              if k in mapped}
              if name in unit_skills() else {})
     return {**extra, "skill": name, "title": job_title(name), "html": html,
             "source_ids": source_ids, "truncated": truncated,

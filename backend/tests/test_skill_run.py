@@ -253,3 +253,18 @@ def test_solve_worksheet_plans_first_and_returns_a_skeleton():
     m.assert_called_once_with("n1", "u1", "only Q2")
     assert out["kind"] == "units" and out["html"] == "<h1>S</h1>"
     assert out["found"] == {"exercises": 1, "questions": 2}
+
+
+def test_a_second_map_keeps_what_it_added_and_where_it_goes():
+    # Live 2026-11-29: "extended" and "before" were dropped here — the card said
+    # "Found …" as if the plan were new, and added exercises would have gone to the end.
+    mapped = {"kind": "units", "html": "<details>…</details>", "source_ids": ["s1"], "units": [],
+              "found": {"exercises": 4, "questions": 20}, "solve": {"usd": 0.05},
+              "extended": {"added": 1, "kept": 3}, "before": "revision"}
+    with patch.object(skill_run, "_blocks_for", return_value=(BLOCKS[:1], ["s1"])), \
+         patch.object(skill_run, "registry") as reg, \
+         patch.object(skill_run, "estimate", return_value={"usd": 0.01}), \
+         patch("services.workspace.units.map_result", return_value=mapped):
+        reg.return_value.get.return_value = _skill(name="solve-worksheet")
+        out = skill_run.produce_skill_result("n1", "u1", "solve-worksheet")
+    assert out["extended"] == {"added": 1, "kept": 3} and out["before"] == "revision"
