@@ -245,3 +245,97 @@ def _where(turn: NoteTurn, after: str, verb: str) -> str:
     if after == "end":
         return f"{verb} at the end of the note"
     return f"{verb} after the {turn.label(after)}"
+
+
+# ── the open note's worksheet plan (services/workspace/units.py) ─────────────
+#
+# Live 2026-11-28: "let's continue on exo 2" was solved in the chat — from cut
+# excerpts, with a guessed coefficient, none of the worksheet's checks — while
+# the note held a plan with that exercise waiting. The chat hands it over now:
+# the note writes it with the worksheet solver (its rules, checks, repair pass).
+
+SOLVE_TOOL = {
+    "name": "worksheet.solve",
+    "description": "Solve (or redo) one exercise or part of the open note's worksheet, in the "
+                   "note, with the worksheet solver and its checks. Use it whenever the student "
+                   "asks to solve, continue, finish or redo an exercise — never solve it in the chat.",
+    "input_schema": {"type": "object", "properties": {
+        "part": {"type": "string", "description": "the exercise or part: its key from the plan "
+                                                  "(\"2\", \"2.3\") or its label (\"Exercise 2\")"},
+        "note": {"type": "string", "description": "optional: what the student wants different, "
+                                                  "in their words (for a redo)"}},
+        "required": ["part"]},
+}
+
+_LEAD = re.compile(r"^(?:exercise|exercice|exo|ex|question|q|part|problem)\.?\s*", re.I)
+
+
+@dataclass
+class WorksheetTurn:
+    """The open note's plan rows (key, label, title, state), page order."""
+    note_id: str
+    rows: list[dict] = field(default_factory=list)
+
+    def units(self) -> list[dict]:
+        return [r for r in self.rows if r.get("key") not in ("", "revision", "overview", None)]
+
+    def resolve(self, ref: Any) -> dict:
+        r = str(ref or "").strip()
+        units = self.units()
+        by_key = {u["key"]: u for u in units}
+        if r in by_key:
+            return by_key[r]
+        bare = _LEAD.sub("", r).strip().rstrip(".")
+        num = re.match(r"^0*(\d+)(?:[.\s]*\(?([a-z])\)?)?$", bare, re.I)
+        if num:
+            ex = next((u for u in units if u.get("parent_key") == "" and _number(u) == int(num.group(1))), None)
+            if ex and num.group(2):            # "2 (c)" → the exercise's third part
+                kids = [u for u in units if u.get("parent_key") == ex["key"]]
+                i = ord(num.group(2).lower()) - 97
+                if 0 <= i < len(kids):
+                    return kids[i]
+            if ex:
+                return ex
+        low = r.lower()
+        hits = [u for u in units if low and low in f"{u.get('label', '')} {u.get('title', '')}".lower()]
+        if len(hits) == 1:
+            return hits[0]
+        raise NoteOpError(f"No part “{r}” in the plan. The plan's parts: "
+                          + ", ".join(f"{u['key']} {u.get('title', '')[:30]}" for u in units
+                                      if u.get("parent_key") == "")[:400]
+                          + ". To add an exercise the plan lacks, run the solve-worksheet job.")
+
+
+def _number(u: dict) -> int | None:
+    m = re.search(r"\d+", f"{u.get('label') or ''} {u.get('title') or ''}")
+    return int(m.group(0)) if m else None
+
+
+def render_plan(w: WorksheetTurn) -> str:
+    lines = []
+    for u in w.units():
+        depth = 0 if u.get("parent_key") == "" else 1
+        state = {"planned": "not solved", "written": "written", "checked": "checked by the student",
+                 "flagged": "written, something to look at"}.get(u.get("state"), u.get("state") or "")
+        lines.append(f"{'  ' * depth}{u['key']}: {u.get('title') or u.get('label') or ''} — {state}")
+    return "\n".join(lines[:120])
+
+
+WORKSHEET_NOTICE = """
+THE OPEN NOTE HAS A WORKSHEET PLAN (in <worksheet_plan> with the user's message). To solve,
+continue, finish or redo an exercise or part, call worksheet.solve — the note writes it with
+the worksheet's rules and checks. NEVER solve a plan's exercise in the chat; say in one line
+that it is being written in the note. For an exercise the plan lacks, run the solve-worksheet
+job, which adds it to the plan.
+""".strip()
+
+
+def solve_op(args: dict, w: WorksheetTurn) -> tuple[dict, dict]:
+    u = w.resolve(args.get("part"))
+    note = str(args.get("note") or "").strip()[:500]
+    redo = u.get("state") not in ("planned", None)
+    what = f"{'rewrite' if redo else 'write'} {u.get('title') or u['key']} in the note"
+    return ({"started": what, "status": "the note is writing it with the worksheet solver; "
+             "its answer and checks appear there"},
+            {"note_id": w.note_id, "key": u["key"], "note": note, "redo": redo,
+             "summary": what[0].upper() + what[1:]})

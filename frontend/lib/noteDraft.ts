@@ -20,6 +20,9 @@ export interface NoteDraft {
   /** A solved worksheet's skeleton (lib/units.ts): it goes to the note whose
    *  sources it answers, never to another writing target. */
   units?: boolean;
+  /** A plan key whose heading the draft goes in front of (a worksheet's added
+   *  exercises go before its revision sheet, not after it). */
+  before?: string;
 }
 
 export type UndoOutcome = "undone" | "edited" | "gone";

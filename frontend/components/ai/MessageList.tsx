@@ -34,6 +34,8 @@ export type StreamItem =
       inserted?: string; undoNote?: string;
       /** Changes this answer made to the open note (lib/noteOps.ts), each kept or undone. */
       noteOps?: { id: string; noteId: string; summary: string; state: "applied" | "kept" | "undone" | "failed"; error?: string }[];
+      /** Worksheet parts this answer handed to the note's solver (worksheet.solve). */
+      unitRuns?: { id: string; summary: string; state: "writing" | "done" | "failed"; error?: string }[];
       /** Where it ran and why (routing). `private`: written from private
        *  notes on the device — a later cloud turn gets a placeholder. */
       route?: RouteInfo; private?: boolean;

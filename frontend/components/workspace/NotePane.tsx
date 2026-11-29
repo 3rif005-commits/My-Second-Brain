@@ -18,7 +18,7 @@ import { anchorRows, findLevelHeadings, readDraftAnchors, type DraftAnchor } fro
 import { markdownTableToBlock } from "@/lib/sourceInserts";
 import { hasContent, textBlocks } from "./sendBlocks";
 import { quotedPassages, type Passage } from "./viewers/passageMarks";
-import { SOLVE_EVENT, checkSummary, needsOf, progress, solveAll, unitPassages, type FillOutcome, type SolveProgress } from "@/lib/units";
+import { SOLVE_EVENT, UNIT_RUN_EVENT, UNIT_RUN_STATE, type UnitRunDetail, type UnitRunState, checkSummary, needsOf, progress, solveAll, unitPassages, type FillOutcome, type SolveProgress } from "@/lib/units";
 import { useNoteUnits } from "./useNoteUnits";
 import { createOrderedSave } from "@/lib/orderedSave";
 import {
@@ -47,7 +47,9 @@ export interface NoteData {
 export interface NoteApplyApi {
   /** Apply a synthesis draft. `sourceIds` is the draft's source order — the
    *  1-based source index inside each data-anchor indexes into it. */
-  apply: (html: string, sourceIds: string[], mode: "replace" | "append") => void;
+  /** `before`: a plan key (lib/units.ts) whose heading the draft goes in front of —
+   *  a worksheet's added exercises go before its revision sheet. */
+  apply: (html: string, sourceIds: string[], mode: "replace" | "append", before?: string) => void;
   /** True when the note holds content that did not come from the last applied
    *  draft — i.e. the user's own work is in there and must not be clobbered. */
   hasUserEdits: () => boolean;
@@ -150,6 +152,22 @@ export function NotePane({
       .then(() => setCheckNote("Revision sheet written."))
       .catch((e) => setCheckNote(e instanceof Error ? e.message : "The revision sheet could not be written."));
   }, []);
+  // A run that wrote the last missing answers (Solve the rest after a second map)
+  // does not write the sheet itself — only a run that writes every exercise does.
+  // Once it ends with every answer written and no sheet, the note writes it.
+  const ranSolve = useRef(false);
+  const runWroteSheet = useRef(false);
+  useEffect(() => {
+    if (solving?.running) {
+      ranSolve.current = true;
+      if (solving.finishing) runWroteSheet.current = true;   // that run writes it itself
+      return;
+    }
+    if (!ranSolve.current) return;
+    if (!runWroteSheet.current && sheetMissing) writeSheet();
+    ranSolve.current = false;
+    runWroteSheet.current = false;
+  }, [solving?.running, solving?.finishing, sheetMissing, writeSheet]);
   const checkAll = useCallback(() => {
     setCheckNote(null);
     unitsRef.current.check("")
@@ -329,12 +347,29 @@ export function NotePane({
 
   useEffect(() => {
     applyRef.current = {
-      apply: (html, sourceIds, mode) => {
+      apply: (html, sourceIds, mode, before) => {
         // What the note held before this draft, for Undo.
         beforeApplyRef.current = structuredClone(editorRef.current?.getDocument() ?? []);
         collect(html, sourceIds);
         applyingRef.current = true;
-        if (mode === "append") {
+        // In front of a part's heading (a worksheet's new exercises before its revision
+        // sheet), when that heading is in the note; otherwise appended as usual.
+        const anchorUnit = before ? unitsRef.current.units.find((u) => u.key === before) : undefined;
+        let anchor = anchorUnit?.block_id ? editorRef.current?.getBlock(anchorUnit.block_id) : undefined;
+        if (before === "revision" && !anchor) {
+          const heads = (editorRef.current?.getDocument() ?? []).filter((b: AnyBlock) => b.type === "heading"
+            && (Array.isArray(b.content) ? b.content.map((c: AnyBlock) => c.text ?? "").join("") : "").trim() === "Revision sheet");
+          anchor = heads[heads.length - 1];
+        }
+        if (anchor && editorRef.current) {
+          editorRef.current.insertHtmlBefore(anchor.id, html).then((blocks) => {
+            registerAnchors(blocks, "append");
+            unitsRef.current.bindApplied(blocks);
+            userEditedRef.current = true;          // the solved parts above are the student's note
+            finishApply();
+            void persistApplied();
+          }).catch(() => { applyingRef.current = false; });
+        } else if (mode === "append") {
           editorRef.current?.insertHtmlAtEnd(html).then((blocks) => {
             registerAnchors(blocks, "append");
             unitsRef.current.bindApplied(blocks);
@@ -388,6 +423,24 @@ export function NotePane({
     };
     return () => { applyRef.current = null; };
   }, [applyRef, collect, registerAnchors, persistApplied, finishApply, handleSave, note.id]);
+
+  // ── a worksheet part the chat handed to this note (worksheet.solve) ──
+  // Written by the same path as the part's own Solve / Redo: the worksheet
+  // solver, its checks and repair pass, and Keep / Back to old for a rewrite.
+  useEffect(() => {
+    const on = (e: Event) => {
+      const d = (e as CustomEvent<UnitRunDetail>).detail;
+      if (!d || d.noteId !== note.id) return;
+      const say = (state: UnitRunState["state"], error?: string) =>
+        window.dispatchEvent(new CustomEvent<UnitRunState>(UNIT_RUN_STATE, { detail: { id: d.id, state, error } }));
+      say("writing");
+      unitsRef.current.redo(d.key, d.note)
+        .then(() => say("done"))
+        .catch((err) => say("failed", err instanceof Error ? err.message : "It could not be written."));
+    };
+    window.addEventListener(UNIT_RUN_EVENT, on);
+    return () => window.removeEventListener(UNIT_RUN_EVENT, on);
+  }, [note.id]);
 
   // ── the chat's changes to this note (lib/noteOps.ts) ──
   // Applied here, in the open editor, as proposals: tinted until kept or undone.

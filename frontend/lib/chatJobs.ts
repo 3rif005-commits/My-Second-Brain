@@ -27,6 +27,10 @@ export interface JobResult {
    *  the skeleton in `html` — and Solve all writes the rest into the note. */
   kind?: "units";
   found?: { exercises: number; questions: number };
+  /** A second map on a note that had a plan: what it added and kept (no second page). */
+  extended?: { added: number; kept: number };
+  /** Where the new parts go: before this part's heading (the revision sheet). */
+  before?: string;
   solve?: { calls: number; usd: number | null };
   /** The study guide only (E9): how it was written, and the check on it. */
   method?: "single" | "chapters" | null;

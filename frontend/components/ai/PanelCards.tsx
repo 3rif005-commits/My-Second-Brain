@@ -249,11 +249,19 @@ function UnitsBody({ job, busy, onSolve, onRetry, onApply, onUndo }: {
   const finished = s && !s.running;
   return (
     <div className="px-3 py-2 space-y-2" data-testid="units-card">
-      <p className="text-[12px] text-gray-600 dark:text-gray-300">
-        Found <b>{f.exercises}</b> {f.exercises === 1 ? "exercise" : "exercises"} and <b>{f.questions}</b>{" "}
-        {f.questions === 1 ? "question" : "questions"}
-        {job.applied ? " — they're in the note, and each question is tinted in the sheet." : "."}
-      </p>
+      {r.extended ? (
+        <p className="text-[12px] text-gray-600 dark:text-gray-300">
+          {r.extended.added
+            ? <>Added <b>{r.extended.added}</b> {r.extended.added === 1 ? "exercise" : "exercises"} to the note&apos;s plan, before the revision sheet; the {r.extended.kept} already there kept their answers. Now <b>{f.exercises}</b> exercises, <b>{f.questions}</b> questions.</>
+            : <>Every exercise was already in the note&apos;s plan — nothing added. <b>Solve the rest</b> at the top of the note writes what is left.</>}
+        </p>
+      ) : (
+        <p className="text-[12px] text-gray-600 dark:text-gray-300">
+          Found <b>{f.exercises}</b> {f.exercises === 1 ? "exercise" : "exercises"} and <b>{f.questions}</b>{" "}
+          {f.questions === 1 ? "question" : "questions"}
+          {job.applied ? " — they're in the note, and each question is tinted in the sheet." : "."}
+        </p>
+      )}
       {!job.applied && (
         <button onClick={() => onApply(job.noteId)} className={`${chip} font-medium bg-accent-600 text-white hover:bg-accent-500`}>
           <FileText size={12} /> Put the list in the note

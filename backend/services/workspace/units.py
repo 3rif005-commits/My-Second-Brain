@@ -1229,6 +1229,12 @@ def map_result(note_id: str, user_id: str, focus: str = "") -> dict:
     if focus:
         runner.prefix += f"\n\nTHE STUDENT'S REQUEST, in their words: {focus}\n"
     plan = runner.plan()
+    old = [] if _START_OVER.search(focus or "") else load_rows(note_id, user_id)
+    if any(r.get("parent_key") == "" for r in old):
+        # The note already has a plan (live 2026-11-28: a first map for "exercise
+        # one", then a full one — a second whole page appended, the first left as
+        # text without marks). Keep what is there; add only what is missing.
+        return _extend_plan(note_id, user_id, runner, plan, old, source_ids)
     rows = save_plan(note_id, user_id, plan, source_ids)
     html = skill_html.inline_math(skeleton_html(plan))
     n_q = len(leaves(plan["units"]))
@@ -1236,6 +1242,90 @@ def map_result(note_id: str, user_id: str, focus: str = "") -> dict:
     return {"kind": "units", "html": html, "source_ids": source_ids,
             "units": public(rows), "found": {"exercises": n_ex, "questions": n_q},
             "solve": estimate_solve(runner, plan, user_id)}
+
+
+_START_OVER = re.compile(r"\b(start (?:over|again)|from scratch|replace (?:it|the plan|everything)|new plan)\b", re.I)
+_EX_NUMBER = re.compile(r"(\d+)")
+
+
+def _exercise_id(u: dict) -> tuple[str, str]:
+    """How an exercise is recognised in two maps: its number, and its title."""
+    m = _EX_NUMBER.search(u.get("label") or "") or _EX_NUMBER.search(u.get("title") or "")
+    return (str(int(m.group(1))) if m else "", squash(u.get("title") or "")[:40])
+
+
+def match_exercises(old: list[dict], new: list[dict]) -> dict[str, str]:
+    """new exercise key → the old exercise key it is, by number, else by title."""
+    by_num = {_exercise_id(o)[0]: o["key"] for o in old if _exercise_id(o)[0]}
+    by_title = {_exercise_id(o)[1]: o["key"] for o in old if _exercise_id(o)[1]}
+    out: dict[str, str] = {}
+    for n in new:
+        num, title = _exercise_id(n)
+        hit = by_num.get(num) if num else None
+        hit = hit or (by_title.get(title) if title else None)
+        if hit and hit not in out.values():
+            out[n["key"]] = hit
+    return out
+
+
+def _rekey(units: list[dict], old_key: str, new_key: str) -> list[dict]:
+    out = []
+    for u in subtree(units, old_key):
+        x = dict(u)
+        x["key"] = new_key + u["key"][len(old_key):]
+        if x["parent_key"] not in (None, ""):
+            x["parent_key"] = new_key + u["parent_key"][len(old_key):]
+        out.append(x)
+    return out
+
+
+def _extend_plan(note_id: str, user_id: str, runner: "Runner", plan: dict,
+                 old_rows: list[dict], source_ids: list[str]) -> dict:
+    """Add the new map's exercises that the note's plan lacks; keep the rest."""
+    from services.workspace import skill_html
+    old_plan = plan_from_rows(old_rows, source_ids)
+    old_ex = children(old_plan["units"], "")
+    new_ex = children(plan["units"], "")
+    matched = match_exercises(old_ex, new_ex)
+    fresh = [e for e in new_ex if e["key"] not in matched]
+    top = max([int(e["key"]) for e in old_ex if e["key"].isdigit()] or [0])
+    pos = max([int(r.get("position") or 0) for r in old_rows if r.get("key") != "revision"] or [0])
+    added: list[dict] = []
+    for i, e in enumerate(fresh, start=1):
+        for u in _rekey(plan["units"], e["key"], str(top + i)):
+            pos += 1
+            added.append({**u, "position": pos})
+    if added:
+        src = plan.get("worksheet") or 1
+        now_rows = []
+        for u in added:
+            s_ = u.get("source") or src
+            now_rows.append({
+                "note_id": note_id, "user_id": user_id, "key": u["key"], "skill": SKILL,
+                "parent_key": u["parent_key"], "depth": u["depth"], "label": u["label"],
+                "title": u["title"], "question": u["question"], "quote": u["quote"],
+                "resource_id": source_ids[s_ - 1] if 0 < s_ <= len(source_ids) else None,
+                "page": u["page"], "kind": u["kind"], "rules": u["rules"],
+                "importance": u["importance"], "needs": u.get("needs") or [],
+                "state": "planned", "problems": u["problems"], "position": u["position"]})
+        db = _db()
+        db.table("note_units").insert(now_rows).execute()
+        # The revision sheet stays last, and is written again once the new parts are.
+        update_unit(note_id, user_id, "revision", {"position": pos + 1, "state": "planned"})
+        names = {str(r.get("name", "")).lower() for r in old_plan["rules"]}
+        more = [r for r in plan["rules"] if str(r.get("name", "")).lower() not in names]
+        if more:
+            update_unit(note_id, user_id, "", {"rules": old_plan["rules"] + more})
+    rows = load_rows(note_id, user_id)
+    merged = plan_from_rows(rows, source_ids)
+    html = "\n".join(_skeleton_unit(u, merged["units"])
+                     for u in children(merged["units"], "") if u["key"] in {a["key"] for a in added})
+    return {"kind": "units", "html": skill_html.inline_math(html) if html else "",
+            "before": "revision", "source_ids": source_ids, "units": public(rows),
+            "found": {"exercises": len(children(merged["units"], "")),
+                      "questions": len(leaves(merged["units"]))},
+            "extended": {"added": len(fresh), "kept": len(matched)},
+            "solve": estimate_solve(runner, merged, user_id)}
 
 
 def solve_sync(note_id: str, user_id: str,

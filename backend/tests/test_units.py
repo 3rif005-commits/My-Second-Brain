@@ -540,3 +540,64 @@ def test_the_revision_sheet_can_be_written_from_the_note_as_it_is(monkeypatch):
     assert out["overview"].startswith('<div data-type="callout" data-callout-type="OVERVIEW"')
     with pytest.raises(ValueError, match="missing: 2"):
         units.finish_from_note.__wrapped__("n", "u", {"1": ex1})
+
+
+# ── a second map extends the plan (live 2026-11-28: a second whole page appended) ──
+
+def _rows_of(p, written=()):
+    rows = []
+    for u in p["units"]:
+        rows.append({**u, "resource_id": None, "state": "written" if u["key"] in written else "planned",
+                     "problems": [], "rules": p["rules"] if u["key"] == "" else u["rules"]})
+    rows.append({"key": "revision", "parent_key": None, "depth": 2, "label": "", "title": "Revision sheet",
+                 "question": "", "quote": "", "page": None, "kind": "", "rules": [], "importance": "",
+                 "state": "planned", "problems": [], "position": len(rows), "resource_id": None})
+    return rows
+
+
+def test_exercises_are_matched_by_number_then_title():
+    old = [{"key": "1", "label": "Exercise 01", "title": "Exercise 01 · Laser beam"}]
+    new = [{"key": "1", "label": "Exercise 1", "title": "Exercise 1 · Laser"},
+           {"key": "2", "label": "Exercise 2", "title": "Exercise 2 · Momentum"}]
+    assert units.match_exercises(old, new) == {"1": "1"}
+    old = [{"key": "1", "label": "", "title": "Laser beam"}]
+    assert units.match_exercises(old, [{"key": "3", "label": "", "title": "Laser beam"}]) == {"3": "1"}
+
+
+def test_a_second_map_adds_only_the_missing_exercises_before_the_sheet(monkeypatch):
+    full = plan()                                         # exercises 01 and 02
+    first = {**full, "units": [u for u in full["units"] if not u["key"].startswith("2")]}
+    store = {"rows": _rows_of(first, written={"1", "1.1", "1.2"})}
+    inserted = []
+
+    class DB:
+        def table(self, name):
+            return self
+        def insert(self, rows):
+            inserted.extend(rows); store["rows"] = store["rows"][:-1] + rows + store["rows"][-1:]
+            return self
+        def execute(self):
+            return self
+
+    model = FakeModel()
+    monkeypatch.setattr(units, "_runner", lambda n, u: (units.Runner("S", [SHEET, COURSE], model), [], None))
+    monkeypatch.setattr(units, "load_rows", lambda n, u: store["rows"])
+    monkeypatch.setattr(units, "_db", lambda: DB())
+    monkeypatch.setattr(units, "update_unit", lambda n, u, k, f: None)
+    monkeypatch.setattr(units, "estimate_solve", lambda r, p, u: {"usd": 0})
+    monkeypatch.setattr(units, "save_plan", lambda *a: (_ for _ in ()).throw(AssertionError("replaced the plan")))
+    out = units.map_result("n", "u")
+    assert [r["key"] for r in inserted] == ["2"]                  # only the missing exercise
+    assert out["extended"] == {"added": 1, "kept": 1} and out["before"] == "revision"
+    assert 'data-unit="2"' in out["html"] and 'data-unit="1"' not in out["html"]
+    assert "<h1" not in out["html"] and "Revision sheet" not in out["html"]
+
+
+def test_start_over_replaces_the_plan(monkeypatch):
+    called = {}
+    monkeypatch.setattr(units, "_runner", lambda n, u: (units.Runner("S", [SHEET, COURSE], FakeModel()), [], None))
+    monkeypatch.setattr(units, "load_rows", lambda n, u: (_ for _ in ()).throw(AssertionError("read the old plan")))
+    monkeypatch.setattr(units, "save_plan", lambda n, u, p, s: called.setdefault("rows", []) or [])
+    monkeypatch.setattr(units, "estimate_solve", lambda r, p, u: {"usd": 0})
+    out = units.map_result("n", "u", focus="start over please")
+    assert "rows" in called and "before" not in out

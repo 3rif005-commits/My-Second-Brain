@@ -33,7 +33,7 @@ import { answerToHtml } from "@/lib/answerToHtml";
 import type { SourceInsert } from "@/lib/sourceInserts";
 import { getQuote, priceLine, queueJob, tonight, type BgJob } from "@/lib/backgroundJobs";
 import { offerDraft, stageDraft, undoDraft, type NoteDraft } from "@/lib/noteDraft";
-import { SOLVE_EVENT } from "@/lib/units";
+import { SOLVE_EVENT, UNIT_RUN_EVENT, UNIT_RUN_STATE, type UnitRunDetail, type UnitRunState } from "@/lib/units";
 import { noteOpsFor, NOTE_OP_EVENT, type NoteOp, type NoteOpStateDetail } from "@/lib/noteOps";
 import { NoteOpsReview } from "./NoteOpsReview";
 import type { SkillDraftProposal } from "@/lib/skills";
@@ -404,7 +404,19 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
         : it));
     };
     window.addEventListener(NOTE_OP_EVENT, on);
-    return () => window.removeEventListener(NOTE_OP_EVENT, on);
+    // A part the chat handed to the note was written, or could not be.
+    const onRun = (e: Event) => {
+      const d = (e as CustomEvent<UnitRunState>).detail;
+      if (!d) return;
+      setItems((prev) => prev.map((it) => it.kind === "assistant" && it.unitRuns?.some((r) => r.id === d.id)
+        ? { ...it, unitRuns: it.unitRuns.map((r) => r.id === d.id ? { ...r, state: d.state, error: d.error } : r) }
+        : it));
+    };
+    window.addEventListener(UNIT_RUN_STATE, onRun);
+    return () => {
+      window.removeEventListener(NOTE_OP_EVENT, on);
+      window.removeEventListener(UNIT_RUN_STATE, onRun);
+    };
   }, []);
 
   const patchItem = (id: string, fn: (it: StreamItem) => StreamItem) =>
@@ -522,6 +534,13 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
           } else if ((ev.type === "context" || ev.type === "citations") && ev.citations) {
             patchItem(assistantId, (it) => it.kind === "assistant"
               ? { ...it, citations: ev.citations as Citation[] } : it);
+          } else if (ev.type === "unit_solve") {
+            // A worksheet part handed to the note: it writes it with the worksheet solver.
+            const id = ev.id as string;
+            patchItem(assistantId, (it) => it.kind === "assistant" ? { ...it, unitRuns: [...(it.unitRuns ?? []),
+              { id, summary: ev.summary as string, state: "writing" as const }] } : it);
+            window.dispatchEvent(new CustomEvent<UnitRunDetail>(UNIT_RUN_EVENT, { detail: {
+              id, noteId: ev.note_id as string, key: ev.key as string, note: (ev.note as string) ?? "" } }));
           } else if (ev.type === "note_op") {
             // A change to the open note: applied in its editor as a proposal.
             const op = ev as unknown as NoteOp;
@@ -735,8 +754,10 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
     // Page anchors point at the job note's sources; elsewhere they would
     // point at sources that note does not have.
     const units = job.result.kind === "units";
+    // A second map that found nothing new has nothing to put in the note.
+    if (units && !job.result.html) return;
     await deliver({ noteId, html: job.result.html, mode: "replace",
-      sourceIds: own ? job.result.source_ids : [], units });
+      sourceIds: own ? job.result.source_ids : [], units, before: job.result.before });
     // A worksheet's skeleton is a list, not writing to learn a style from.
     if (units) return;
     // Never waits, never blocks the insert.
@@ -1042,7 +1063,22 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
               />
             )}
             renderAnswerActions={(it) => {
-              if (it.noteOps?.length) return <NoteOpsReview ops={it.noteOps} />;
+              if (it.noteOps?.length || it.unitRuns?.length) return (
+                <>
+                  {it.unitRuns?.map((r) => (
+                    <div key={r.id} className="mt-1.5 text-[11.5px]" data-testid="unit-run">
+                      <span className={r.state === "failed" ? "text-red-500" : r.state === "done" ? "text-emerald-600" : "text-ink"}>
+                        {r.state === "writing" ? "⏳ " : r.state === "done" ? "✓ " : "✕ "}{r.summary}
+                      </span>
+                      <span className="ml-1.5 text-gray-500">
+                        {r.state === "writing" ? "— writing it in the note…" : r.state === "done"
+                          ? "— in the note, with its checks (its mark: Keep / Back to old)" : r.error}
+                      </span>
+                    </div>
+                  ))}
+                  {it.noteOps?.length ? <NoteOpsReview ops={it.noteOps} /> : null}
+                </>
+              );
               // An answer from sources can go into a note, like a job's result.
               const to = pageNoteId ?? it.scopeNoteId;
               if (!it.scopeNoteId || !to) return null;

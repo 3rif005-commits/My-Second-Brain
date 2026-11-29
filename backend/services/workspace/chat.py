@@ -182,6 +182,16 @@ def summarize_result(result: dict) -> str:
     if result.get("kind") == "units":
         # A worksheet's map: the list is in the note; nothing is solved yet.
         f = result.get("found") or {}
+        x = result.get("extended")
+        if x is not None:
+            # A second map on a note that already had one: only the missing parts went in.
+            if not x.get("added"):
+                return (f"every exercise was already in the note's plan ({f.get('exercises', 0)} "
+                        "exercises) — nothing new to add; Solve the rest writes what is left")
+            return (f"added {x['added']} exercise{'s' if x['added'] != 1 else ''} to the note's plan "
+                    f"(kept the {x.get('kept', 0)} already there, with their answers) — now "
+                    f"{f.get('exercises', 0)} exercises and {f.get('questions', 0)} questions; "
+                    "Solve the rest writes the new ones")
         # Read by the model AND shown in a restored chat: written for the person.
         return (f"found {f.get('exercises', 0)} exercises and {f.get('questions', 0)} questions. "
                 "The list is in the note and each question is tinted in the sheet; "

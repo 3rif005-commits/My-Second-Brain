@@ -486,7 +486,8 @@ export function WorkspaceShell({ noteId }: WorkspaceShellProps) {
         const api = r.apply.current;
         if (!api) return;
         // Into an empty note it's a replace (appending left an empty line above the title).
-        api.apply(draft.html, draft.sourceIds, api.hasUserEdits() ? "append" : "replace");
+        api.apply(draft.html, draft.sourceIds, api.hasUserEdits() || draft.before ? "append" : "replace",
+          draft.before);
         lastInserted.current = id;
         if (modeRef.current !== "wide") revealNote(id);
       });

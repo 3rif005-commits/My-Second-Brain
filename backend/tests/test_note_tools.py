@@ -171,3 +171,53 @@ async def test_a_call_repeated_with_the_same_arguments_is_not_run_again():
     assert len([e for e in events if e["type"] == "note_op"]) == 1
     reply = [m for m in stream.requests[2] if m.get("role") == "tool"][-1]
     assert "Already done" in reply["content"]
+
+
+# ── "solve exercise 2" goes to the note's worksheet solver (live 2026-11-28) ──
+
+PLAN_ROWS = [
+    {"key": "", "parent_key": None, "label": "", "title": "Exercise Series 01", "state": "planned"},
+    {"key": "1", "parent_key": "", "label": "Exercise 01", "title": "Exercise 01 · Second-order thermal", "state": "written"},
+    {"key": "1.1", "parent_key": "1", "label": "(a)", "title": "(a) Gain and variables", "state": "written"},
+    {"key": "2", "parent_key": "", "label": "Exercise 02", "title": "Exercise 02 · First-order with delay", "state": "planned"},
+    {"key": "2.1", "parent_key": "2", "label": "(a)", "title": "(a) Step and gain", "state": "planned"},
+    {"key": "2.2", "parent_key": "2", "label": "(b)", "title": "(b) Broïda levels", "state": "planned"},
+    {"key": "revision", "parent_key": None, "label": "", "title": "Revision sheet", "state": "planned"},
+]
+WS = note_tools.WorksheetTurn("note-1", PLAN_ROWS)
+
+
+def test_a_part_is_found_however_the_student_names_it():
+    for ref in ("2", "Exercise 2", "exo 2", "Ex. 02", "exercise 2"):
+        assert WS.resolve(ref)["key"] == "2"
+    assert WS.resolve("2.2")["key"] == "2.2"
+    assert WS.resolve("exercise 2 (b)")["key"] == "2.2"
+    assert WS.resolve("Broïda")["key"] == "2.2"
+    with pytest.raises(NoteOpError, match="solve-worksheet job"):
+        WS.resolve("exercise 7")
+
+
+def test_the_plan_the_chat_reads():
+    text = note_tools.render_plan(WS)
+    assert "1: Exercise 01 · Second-order thermal — written" in text
+    assert "2: Exercise 02 · First-order with delay — not solved" in text
+    assert "  2.2: (b) Broïda levels — not solved" in text and "revision" not in text
+
+
+@pytest.mark.asyncio
+async def test_solving_an_exercise_is_handed_to_the_note():
+    stream = _Scripted([call("c1", "worksheet.solve", {"part": "exo 2"}),
+                        say("Exercise 2 is being written in the note.")])
+    events = await _collect(stream, workspace_note="note-1", note_turn=TURN, worksheet_turn=WS)
+    run = next(e for e in events if e["type"] == "unit_solve")
+    assert run == {"type": "unit_solve", "id": "c1", "note_id": "note-1", "key": "2", "note": "",
+                   "redo": False, "summary": "Write Exercise 02 · First-order with delay in the note"}
+    _, op = note_tools.solve_op({"part": "1", "note": "use the course's notation"}, WS)
+    assert op["redo"] is True and op["note"] == "use the course's notation"
+
+
+@pytest.mark.asyncio
+async def test_without_a_plan_the_solve_is_refused():
+    stream = _Scripted([call("c1", "worksheet.solve", {"part": "2"}), say("ok")])
+    events = await _collect(stream, workspace_note="note-1", note_turn=TURN)
+    assert any(e["type"] == "tool_denied" and "no worksheet plan" in e["reason"] for e in events)

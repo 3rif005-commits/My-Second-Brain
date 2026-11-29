@@ -257,6 +257,13 @@ export type SolveEvent =
   | { type: "done"; usd: number | null }
   | { type: "error"; content: string };
 
+/** The chat hands one part to the note's solver (worksheet.solve):
+ *  detail {id, noteId, key, note}; the note answers with UNIT_RUN_STATE. */
+export const UNIT_RUN_EVENT = "note-unit-run";
+export const UNIT_RUN_STATE = "note-unit-run-state";
+export interface UnitRunDetail { id: string; noteId: string; key: string; note: string }
+export interface UnitRunState { id: string; state: "writing" | "done" | "failed"; error?: string }
+
 /** Ask the note to Solve all (the AI panel's card sends it): detail {noteId}. */
 export const SOLVE_EVENT = "note-units-solve";
 

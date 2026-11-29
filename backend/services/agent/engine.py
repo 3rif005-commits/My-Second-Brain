@@ -213,7 +213,8 @@ def workspace_job_tool(jobs: list[dict]) -> dict:
 def _turn_context(skill_bodies: list[str], knowledge_xml: str,
                   workspace_sources: str | None = None,
                   today: str | None = None,
-                  open_note: str | None = None) -> str:
+                  open_note: str | None = None,
+                  worksheet_plan: str | None = None) -> str:
     """The per-message part of a chat turn, in the order the system prompt
     used to carry it: skills, then retrieved material. `today` is here, not
     in the system prompt, so the cached prefix stays the same all day and
@@ -229,6 +230,8 @@ def _turn_context(skill_bodies: list[str], knowledge_xml: str,
     if open_note is not None:
         # The note beside the chat, as the editor holds it: what note.* ids point at.
         parts.append(f"<open_note>\n{untrusted(open_note)}\n</open_note>")
+    if worksheet_plan is not None:
+        parts.append(f"<worksheet_plan>\n{untrusted(worksheet_plan)}\n</worksheet_plan>")
     if not parts:
         return ""
     return "<turn_context>\n" + "\n\n".join(parts) + "\n</turn_context>"
@@ -508,6 +511,16 @@ async def _routed_turn(request: AgentRequest, user_id: str,
     if workspace_note and request.note_outline is not None \
             and privacy.check_note(workspace_note, ws_title):
         note_turn = note_tools.NoteTurn(workspace_note, list(request.note_outline))
+    # The note's worksheet plan, when it has one: the chat hands solving to it.
+    worksheet_turn: note_tools.WorksheetTurn | None = None
+    if note_turn is not None:
+        try:
+            from services.workspace import units as _units
+            plan_rows = _units.load_rows(workspace_note, user_id)
+        except Exception:                          # noqa: BLE001 (no table, offline)
+            plan_rows = []
+        if any(r.get("parent_key") == "" for r in plan_rows):
+            worksheet_turn = note_tools.WorksheetTurn(workspace_note, plan_rows)
     if workspace_note:
         # Each passage only if the note it belongs to may go on this route.
         owners = ws_note_titles or {workspace_note: ws_title}
@@ -556,6 +569,8 @@ async def _routed_turn(request: AgentRequest, user_id: str,
         system_prompt += "\n\n" + WORKSPACE_NOTICE
     if note_turn is not None:
         system_prompt += "\n\n" + note_tools.NOTICE
+    if worksheet_turn is not None:
+        system_prompt += "\n\n" + note_tools.WORKSHEET_NOTICE
     # About you (services/memory.py): in the system prompt, so it is cached
     # with the rest of it; personal, so never on a route below that ceiling.
     memory_rows = memory.available(user_id)
@@ -567,7 +582,8 @@ async def _routed_turn(request: AgentRequest, user_id: str,
         [with_style(s.name, s.body) for s in matched], knowledge_xml,
         workspace_sources if workspace_note else None,
         today=datetime.now(timezone.utc).strftime("%A %d %B %Y (UTC)"),
-        open_note=note_tools.render_outline(note_turn) if note_turn is not None else None)
+        open_note=note_tools.render_outline(note_turn) if note_turn is not None else None,
+        worksheet_plan=note_tools.render_plan(worksheet_turn) if worksheet_turn is not None else None)
     jobs: list[dict] = []
     if workspace_note:
         try:
@@ -610,6 +626,8 @@ async def _routed_turn(request: AgentRequest, user_id: str,
         all_tool_schemas = all_tool_schemas + source_tools.SCHEMAS
     if note_turn is not None:
         all_tool_schemas = all_tool_schemas + note_tools.SCHEMAS
+    if worksheet_turn is not None:
+        all_tool_schemas = all_tool_schemas + [note_tools.SOLVE_TOOL]
     if memory_rows is not None:
         all_tool_schemas = all_tool_schemas + [memory.MEMORY_TOOL]
     all_tool_schemas = all_tool_schemas + [skill_drafts.PROPOSE_TOOL]
@@ -651,6 +669,7 @@ async def _routed_turn(request: AgentRequest, user_id: str,
             private_context=private_used,
             source_turn=source_turn,
             note_turn=note_turn,
+            worksheet_turn=worksheet_turn,
         ):
             yield ev
 
@@ -920,6 +939,7 @@ async def _stream_loop(
     private_context: bool = False,
     source_turn: "source_tools.SourceTurn | None" = None,
     note_turn: "note_tools.NoteTurn | None" = None,
+    worksheet_turn: "note_tools.WorksheetTurn | None" = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """The agent loop: stream a model turn, run whatever tools it asked for,
     feed the results back, and go round again until it answers in text.
@@ -1117,6 +1137,28 @@ async def _stream_loop(
                     note_meta = get_note_meta(target_id, user_id)
                 except Exception:
                     note_meta = None
+
+            if tool == note_tools.SOLVE_TOOL["name"]:
+                # Handed to the note: it writes the part with the worksheet solver.
+                if worksheet_turn is None:
+                    _answer(slot, "Denied: this note has no worksheet plan. Run the "
+                                  "solve-worksheet job first.")
+                    yield _ev({"type": "tool_denied", "id": slot["id"], "tool": tool,
+                               "reason": "no worksheet plan in this note"})
+                    continue
+                try:
+                    told, run = note_tools.solve_op(args, worksheet_turn)
+                except note_tools.NoteOpError as e:
+                    _answer(slot, f"Not done: {e}")
+                    yield _ev({"type": "tool_denied", "id": slot["id"], "tool": tool,
+                               "reason": str(e)[:300]})
+                    continue
+                tool_calls_made += 1
+                _answer(slot, json.dumps(told))
+                yield _ev({"type": "tool_result", "id": slot["id"],
+                           "summary": run["summary"], "data": told})
+                yield _ev({"type": "unit_solve", "id": slot["id"], **run})
+                continue
 
             if tool in note_tools.NAMES and note_turn is None:
                 _answer(slot, "Denied: note tools work only beside the open note. Write the "
