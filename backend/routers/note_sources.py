@@ -914,6 +914,23 @@ def finish_units(note_id: str, body: UnitFinish, authorization: str = Header()):
         raise HTTPException(status_code=400, detail={"error": str(e)})
 
 
+class UnitQuestion(BaseModel):
+    passage: str
+    page: int | None = None
+
+
+@router.post("/notes/{note_id}/units/question")
+def add_question(note_id: str, body: UnitQuestion, authorization: str = Header()):
+    """Add as a question: a passage of the sheet the plan missed becomes a new part."""
+    user_id = get_user_id(authorization)
+    _own_note(note_id, user_id)
+    from services.workspace import units
+    try:
+        return units.add_question(note_id, user_id, body.passage[:3000], body.page)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail={"error": str(e)})
+
+
 class UnitRule(BaseModel):
     name: str
     #: key → that exercise's HTML, as the note holds it now

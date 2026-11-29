@@ -401,6 +401,19 @@ SOLVE_TOOL = {
         "required": ["part"]},
 }
 
+ADD_TOOL = {
+    "name": "worksheet.add_question",
+    "description": "Add a question the worksheet plan missed (the student points at it, or you find "
+                   "it in the sheet): it becomes a part of the plan — under its exercise, or a new "
+                   "exercise — and its outline goes into the note, ready to solve. The same as the "
+                   "sheet's \"Add as a question\".",
+    "input_schema": {"type": "object", "properties": {
+        "passage": {"type": "string", "description": "the question's words, exactly as the sheet "
+                                                     "writes them (from search_source)"},
+        "page": {"type": "integer", "description": "its page in the sheet, if known"}},
+        "required": ["passage"]},
+}
+
 _LEAD = re.compile(r"^(?:exercise|exercice|exo|ex|question|q|part|problem)\.?\s*", re.I)
 
 
@@ -466,7 +479,8 @@ THE OPEN NOTE HAS A WORKSHEET PLAN (in <worksheet_plan> with the user's message)
 continue, finish or redo an exercise or part, call worksheet.solve — the note writes it with
 the worksheet's rules and checks. NEVER solve a plan's exercise in the chat; say in one line
 that it is being written in the note. For an exercise the plan lacks, run the solve-worksheet
-job, which adds it to the plan — then call worksheet.solve for it in the same turn. Never write
+job, which adds it to the plan — then call worksheet.solve for it in the same turn. For ONE
+question the plan missed, call worksheet.add_question with the sheet's words, then worksheet.solve. Never write
 a worksheet exercise yourself with note.insert, even when the outline doesn't show it yet: the
 note may still be writing it.
 """.strip()

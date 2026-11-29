@@ -741,7 +741,7 @@ async def _routed_turn(request: AgentRequest, user_id: str,
     if note_turn is not None:
         all_tool_schemas = all_tool_schemas + note_tools.SCHEMAS
     if worksheet_turn is not None:
-        all_tool_schemas = all_tool_schemas + [note_tools.SOLVE_TOOL]
+        all_tool_schemas = all_tool_schemas + [note_tools.SOLVE_TOOL, note_tools.ADD_TOOL]
     if memory_rows is not None:
         all_tool_schemas = all_tool_schemas + [memory.MEMORY_TOOL]
     all_tool_schemas = all_tool_schemas + [skill_drafts.PROPOSE_TOOL]
@@ -1352,6 +1352,38 @@ async def _stream_loop(
                     note_meta = get_note_meta(target_id, user_id)
                 except Exception:
                     note_meta = None
+
+            if tool == note_tools.ADD_TOOL["name"]:
+                # The sheet's "Add as a question", for the chat (AI parity, CLAUDE.md).
+                if worksheet_turn is None:
+                    _answer(slot, "Denied: this note has no worksheet plan. Run the solve-worksheet job first.")
+                    yield _ev({"type": "tool_denied", "id": slot["id"], "tool": tool,
+                               "reason": "no worksheet plan in this note"})
+                    continue
+                import asyncio
+                from services.workspace import units as _units
+                try:
+                    page = args.get("page")
+                    added = await asyncio.to_thread(
+                        _units.add_question, workspace_note, user_id, str(args.get("passage") or ""),
+                        int(page) if str(page or "").isdigit() else None)
+                except (ValueError, TypeError) as e:
+                    _answer(slot, f"Not done: {e}")
+                    yield _ev({"type": "tool_denied", "id": slot["id"], "tool": tool, "reason": str(e)[:300]})
+                    continue
+                tool_calls_made += 1
+                try:
+                    worksheet_turn.rows = _units.load_rows(workspace_note, user_id)
+                except Exception:                      # noqa: BLE001
+                    pass
+                what = f"add {added['title']} to the worksheet plan and the note"
+                record.did(slot["id"], tool, what[0].upper() + what[1:])
+                _answer(slot, json.dumps({"added": added["key"], "title": added["title"],
+                                          "next": f"call worksheet.solve with part \"{added['key']}\" to write it"}))
+                yield _ev({"type": "tool_result", "id": slot["id"], "summary": f"added {added['title']}",
+                           "data": {"key": added["key"]}})
+                yield _ev({"type": "unit_added", "id": slot["id"], "note_id": workspace_note, **added})
+                continue
 
             if tool == note_tools.SOLVE_TOOL["name"]:
                 # Handed to the note: it writes the part with the worksheet solver.

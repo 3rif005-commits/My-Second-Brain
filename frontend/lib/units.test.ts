@@ -16,7 +16,7 @@ import { extractEmbeddedBlocks, restoreEmbeddedBlocks } from "@/lib/embeddedBloc
 import {
   bindUnits, headingBlocks, isUntouchedSkeleton, markOf, needsOf, progress, readDraftUnits, unitPassages,
   type Unit,
-  ruleBoxes,
+  ruleBoxes, hasPlan, onPlansChange, setHasPlan,
 } from "./units";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -183,5 +183,20 @@ describe("the revision sheet's rule boxes", () => {
     const doc = [h("sheet", 2, "Revision sheet", [h("rules", 3, "Rules & formulas"), box("b1", "Static gain")])];
     expect(ruleBoxes(doc, "sheet").map((b) => b.id)).toEqual(["b1"]);
     expect(ruleBoxes(doc, null)).toEqual([]);
+  });
+});
+
+describe("which open notes have a worksheet plan", () => {
+  it("the viewer hears when a note gains or loses its plan", () => {
+    let heard = 0;
+    const off = onPlansChange(() => { heard += 1; });
+    setHasPlan("n1", true);
+    setHasPlan("n1", true);                               // no change, no news
+    expect(hasPlan("n1")).toBe(true);
+    expect(hasPlan(null)).toBe(false);
+    setHasPlan("n1", false);
+    expect(hasPlan("n1")).toBe(false);
+    expect(heard).toBe(2);
+    off();
   });
 });

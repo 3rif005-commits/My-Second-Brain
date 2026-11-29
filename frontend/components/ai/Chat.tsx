@@ -33,7 +33,7 @@ import { answerToHtml } from "@/lib/answerToHtml";
 import type { SourceInsert } from "@/lib/sourceInserts";
 import { getQuote, priceLine, queueJob, tonight, type BgJob } from "@/lib/backgroundJobs";
 import { offerDraft, stageDraft, undoDraft, type NoteDraft } from "@/lib/noteDraft";
-import { SOLVE_EVENT, UNIT_RUN_EVENT, UNIT_RUN_STATE, type UnitRunDetail, type UnitRunState } from "@/lib/units";
+import { SOLVE_EVENT, UNIT_ADDED_EVENT, UNIT_RUN_EVENT, UNIT_RUN_STATE, type UnitRunDetail, type UnitRunState } from "@/lib/units";
 import { noteOpsFor, NOTE_OP_EVENT, type NoteOp, type NoteOpStateDetail } from "@/lib/noteOps";
 import { NoteOpsReview } from "./NoteOpsReview";
 import { turnReceipt, withReceipts } from "@/lib/turnReceipt";
@@ -548,6 +548,9 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
           } else if ((ev.type === "context" || ev.type === "citations") && ev.citations) {
             patchItem(assistantId, (it) => it.kind === "assistant"
               ? { ...it, citations: ev.citations as Citation[] } : it);
+          } else if (ev.type === "unit_added") {
+            // A part the chat added to the plan (worksheet.add_question): the note puts it in.
+            window.dispatchEvent(new CustomEvent(UNIT_ADDED_EVENT, { detail: { ...ev, noteId: ev.note_id } }));
           } else if (ev.type === "unit_solve") {
             // A worksheet part handed to the note: it writes it with the worksheet solver.
             const id = ev.id as string;

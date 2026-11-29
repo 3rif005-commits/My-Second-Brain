@@ -1527,6 +1527,118 @@ def ai_check(note_id: str, user_id: str, key: str, answers: dict[str, str]) -> d
     return {"key": key, "results": results, "usd": round(sum(spent), 4) if spent else None}
 
 
+ADD_NOTE = """
+---
+THIS CALL ADDS ONE QUESTION THE PLAN MISSED. Write no solution and no HTML. The student
+selected this passage in the worksheet (page {page}):
+
+\"\"\"{passage}\"\"\"
+
+The plan's exercises and parts so far (key: title — question):
+{outline}
+
+Return ONLY a JSON object for the one new part:
+{{"parent": "<the key of the exercise it belongs to, or "new" if it is a new exercise>",
+ "label": "<its label as the sheet writes it, e.g. (d) or Exercise 4>",
+ "title": "<a short title>", "topic": "<a new exercise only: its topic>",
+ "question": "<the question, complete, with the data it needs, maths as $…$>",
+ "quote": "<the passage's words, exactly as the sheet writes them>",
+ "kind": "Recall|Short|Multi-step|Open", "rules": ["<rule names it uses>"],
+ "importance": "red|orange|yellow|", "needs": ["<what the answer must show>"]}}"""
+
+
+def _outline_for_add(units: list[dict]) -> str:
+    return "\n".join(f"{'  ' * max(0, u['depth'] - 2)}{u['key']}: {u.get('title', '')}"
+                     + (f" — {_cut(u['question'], 120)}" if u.get("question") else "")
+                     for u in units if u["key"] not in ("", "revision"))[:6000]
+
+
+@privacy.reads_note
+def add_question(note_id: str, user_id: str, passage: str, page: int | None = None) -> dict:
+    """"Add as a question" (phase 2 §2): a passage the map missed becomes a part of the
+    plan — under the exercise it belongs to, or a new exercise before the revision
+    sheet — and its skeleton goes into the note, ready for Solve. → {key, title,
+    html, after (the unit whose block it goes after) | before ("revision")}."""
+    from core.config import settings
+    from services.ai import budget as budget_guard
+    from services.ai import usage as usage_log
+    from services.workspace import skill_html
+    passage = re.sub(r"\s+", " ", passage or "").strip()[:3000]
+    if len(passage) < 8:
+        raise ValueError("Select the question's words in the sheet first.")
+    runner, source_ids, _ = _runner(note_id, user_id)
+    rows = load_rows(note_id, user_id)
+    plan = plan_from_rows(rows, source_ids)
+    units = plan["units"]
+    sheet = plan.get("worksheet") or 1
+    sheet_text = (runner.sources[sheet - 1].get("text") or "") if 0 < sheet <= len(runner.sources) else ""
+    have = squash(passage)
+    for u in units:
+        q = squash(u.get("quote") or "")
+        if u["key"] and q and len(q) >= 12 and (q in have or have in q):
+            raise ValueError(f"That question is already in the plan: {u['key']} {u.get('title', '')}.")
+    with usage_log.annotate(surface="workspace", job="skill", skill=SKILL, trigger="user",
+                            note_id=note_id, user_id=user_id), \
+         budget_guard.limit(settings.max_usd_per_run or None):
+        raw = runner.complete(runner.prefix, ADD_NOTE.format(
+            passage=passage, page=page or "?", outline=_outline_for_add(units)), ADD_OUTPUT_CAP)
+    try:
+        data = _json_object(raw)
+    except (ValueError, json.JSONDecodeError):
+        raise ValueError("The new question could not be read. Try again.")
+    exercises = children(units, "")
+    parent = str(data.get("parent") or "new").strip()
+    ex = next((e for e in exercises if e["key"] == parent), None)
+    if ex is not None and not children(units, ex["key"]):
+        ex = None              # an exercise that IS its own question gets no sub-part: a new exercise
+    if ex is not None:
+        kids = children(units, ex["key"])
+        n = max(int(k["key"].rsplit(".", 1)[-1]) for k in kids if k["key"].rsplit(".", 1)[-1].isdigit()) + 1
+        key, depth = f"{ex['key']}.{n}", ex["depth"] + 1
+        label = _text(data.get("label")) or (f"({chr(96 + n)})" if n <= 26 else f"({n})")
+        title = f"{label} {_text(data.get('title'))}".strip()
+        last = subtree(units, ex["key"])[-1]
+        placement = {"after": last["key"]}
+        pos = max(int(r.get("position") or 0) for r in rows if r["key"] == last["key"] or
+                  r["key"].startswith(ex["key"] + "."))
+    else:
+        top = max([int(e["key"]) for e in exercises if e["key"].isdigit()] or [0]) + 1
+        key, depth, parent = str(top), 2, ""
+        label = _text(data.get("label")) or f"Exercise {top}"
+        topic = _text(data.get("topic")) or _text(data.get("title"))
+        title = f"{label} · {topic}" if topic else label
+        placement = {"before": "revision"}
+        pos = max([int(r.get("position") or 0) for r in rows if r.get("key") != "revision"] or [0])
+    u = _unit(key, ex["key"] if ex else "", depth, data, label, title, sheet)
+    u["question"] = u["question"] or passage
+    u["quote"] = u["quote"] or passage[:300]
+    u["page"] = u["page"] or page
+    hit = locate_quote(u["quote"], sheet_text) if sheet_text else None
+    if hit is not None:
+        u["page"] = hit[0] or u["page"]
+        u["quote"] = hit[1]
+    u["needs"] = ensure_needs(u["question"], u.get("needs") or [])
+    # Everything after it moves down one place, so the page order stays the plan's order.
+    for r in rows:
+        if int(r.get("position") or 0) > pos:
+            update_unit(note_id, user_id, r["key"], {"position": int(r["position"]) + 1})
+    s_ = u.get("source") or sheet
+    _db().table("note_units").insert([{
+        "note_id": note_id, "user_id": user_id, "key": key, "skill": SKILL,
+        "parent_key": u["parent_key"], "depth": depth, "label": label, "title": title,
+        "question": u["question"], "quote": u["quote"],
+        "resource_id": source_ids[s_ - 1] if 0 < s_ <= len(source_ids) else None,
+        "page": u["page"], "kind": u["kind"], "rules": u["rules"], "importance": u["importance"],
+        "needs": u["needs"], "state": "planned", "problems": [], "position": pos + 1}]).execute()
+    merged = units + [u]
+    return {"key": key, "title": title, "parent_key": u["parent_key"],
+            "html": skill_html.inline_math(_skeleton_unit(u, merged)), **placement}
+
+
+#: One question's plan entry.
+ADD_OUTPUT_CAP = 1500
+
+
 RULE_NOTE = """
 ---
 THIS CALL REWRITES ONE BOX of the solutions page's revision sheet (RULES & FORMULAS),

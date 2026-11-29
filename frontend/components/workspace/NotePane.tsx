@@ -18,7 +18,7 @@ import { anchorRows, findLevelHeadings, readDraftAnchors, type DraftAnchor } fro
 import { markdownTableToBlock } from "@/lib/sourceInserts";
 import { hasContent, textBlocks } from "./sendBlocks";
 import { quotedPassages, type Passage } from "./viewers/passageMarks";
-import { SOLVE_EVENT, UNIT_RUN_EVENT, UNIT_RUN_STATE, type UnitRunDetail, type UnitRunState, checkSummary, needsOf, progress, solveAll, unitPassages, type FillOutcome, type SolveProgress } from "@/lib/units";
+import { SOLVE_EVENT, UNIT_RUN_EVENT, UNIT_RUN_STATE, UNIT_ADDED_EVENT, ADD_QUESTION_EVENT, unitsApi, setHasPlan, type UnitAdded, type AddQuestionDetail, type UnitRunDetail, type UnitRunState, checkSummary, needsOf, progress, solveAll, unitPassages, type FillOutcome, type SolveProgress } from "@/lib/units";
 import { useNoteUnits } from "./useNoteUnits";
 import { createOrderedSave } from "@/lib/orderedSave";
 import {
@@ -121,6 +121,12 @@ export function NotePane({
   const units = useNoteUnits(note.id, editorRef);
   const unitsRef = useRef(units);
   unitsRef.current = units;
+  // The source viewer offers "Add as a question" only beside a note with a plan.
+  const planned = units.units.some((u) => u.parent_key === "");
+  useEffect(() => {
+    setHasPlan(note.id, planned);
+    return () => setHasPlan(note.id, false);
+  }, [note.id, planned]);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const getDocument = useCallback((): any[] => editorRef.current?.getDocument() ?? [], []);
   const [openUnit, setOpenUnit] = useState<string | null>(null);
@@ -425,6 +431,51 @@ export function NotePane({
     };
     return () => { applyRef.current = null; };
   }, [applyRef, collect, registerAnchors, persistApplied, finishApply, handleSave, note.id]);
+
+  // ── a part added to the plan (Add as a question, or the chat's worksheet.add_question) ──
+  // Its skeleton goes after the last part of its exercise (inside the exercise's
+  // section), or before the revision sheet for a new exercise; then it is bound,
+  // and Solve on its mark writes it.
+  const insertUnit = useCallback(async (u: UnitAdded) => {
+    const ed = editorRef.current;
+    if (!ed) throw new Error("The note isn't open.");
+    await unitsRef.current.refresh();
+    const blockOf = (key: string) => {
+      const b = unitsRef.current.units.find((x) => x.key === key)?.block_id;
+      return b ? ed.getBlock(b) : undefined;
+    };
+    unitsRef.current.collect(u.html);
+    let landed: AnyBlock[] = [];
+    const after = u.after ? blockOf(u.after) : undefined;
+    const before = u.before ? blockOf(u.before) : undefined;
+    if (after) landed = await ed.insertHtmlAfter(after.id, u.html);
+    else if (before) landed = await ed.insertHtmlBefore(before.id, u.html);
+    else landed = await ed.insertHtmlAtEnd(u.html);
+    unitsRef.current.bindApplied(landed);
+    if (landed[0]?.id) ed.scrollToBlock(landed[0].id);
+  }, []);
+  useEffect(() => {
+    const onAdded = (e: Event) => {
+      const d = (e as CustomEvent<UnitAdded & { noteId: string }>).detail;
+      if (!d || d.noteId !== note.id) return;
+      insertUnit(d).then(() => setCheckNote(`Added ${d.title} — Solve it from its mark.`))
+        .catch((err) => setCheckNote(err instanceof Error ? err.message : "It could not be added."));
+    };
+    const onAsk = (e: Event) => {
+      const d = (e as CustomEvent<AddQuestionDetail>).detail;
+      if (!d || d.noteId !== note.id) return;
+      setCheckNote("Adding it to the plan…");
+      unitsApi.addQuestion(note.id, d.text, d.page)
+        .then(async (u) => { await insertUnit(u); setCheckNote(`Added ${u.title} — Solve it from its mark.`); })
+        .catch((err) => setCheckNote(err instanceof Error ? err.message : "It could not be added."));
+    };
+    window.addEventListener(UNIT_ADDED_EVENT, onAdded);
+    window.addEventListener(ADD_QUESTION_EVENT, onAsk);
+    return () => {
+      window.removeEventListener(UNIT_ADDED_EVENT, onAdded);
+      window.removeEventListener(ADD_QUESTION_EVENT, onAsk);
+    };
+  }, [note.id, insertUnit]);
 
   // ── a worksheet part the chat handed to this note (worksheet.solve) ──
   // Written by the same path as the part's own Solve / Redo: the worksheet

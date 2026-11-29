@@ -240,6 +240,12 @@ export const unitsApi = {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ exercises }),
       })),
+  /** Add as a question: a passage of the sheet the plan missed → a new planned part. */
+  addQuestion: async (noteId: string, passage: string, page?: number) =>
+    json<UnitAdded>(await fetch(`${base(noteId)}/question`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ passage, page: page ?? null }),
+    })),
   /** One rule box of the revision sheet, written again from the solutions using it. */
   refreshRule: async (noteId: string, body: { name: string; exercises: Record<string, string>;
                                              level: string; old_box: string }) =>
@@ -263,6 +269,16 @@ export type SolveEvent =
   | { type: "finish"; overview: string; revision: string }
   | { type: "done"; usd: number | null }
   | { type: "error"; content: string };
+
+/** A new planned part and where its skeleton goes: after a unit's block, or before
+ *  the revision sheet (a new exercise). */
+export interface UnitAdded { key: string; title: string; parent_key: string; html: string;
+                             after?: string; before?: string }
+/** Put a part added by "Add as a question" or the chat into the note: detail
+ *  {noteId, ...UnitAdded}. ADD_QUESTION_EVENT asks the note to add one from a passage. */
+export const UNIT_ADDED_EVENT = "note-unit-added";
+export const ADD_QUESTION_EVENT = "note-add-question";
+export interface AddQuestionDetail { noteId: string; text: string; page?: number }
 
 /** The chat hands one part to the note's solver (worksheet.solve):
  *  detail {id, noteId, key, note}; the note answers with UNIT_RUN_STATE. */
@@ -426,4 +442,23 @@ export function ruleBoxes(doc: RBlock[], sheetHeadingId: string | null | undefin
     if (inRules && b.type === "callout" && boxName(b)) out.push({ id: b.id, name: boxName(b), level: String(b.props?.calloutType ?? "") });
   }
   return out;
+}
+
+
+// ---- which open notes have a worksheet plan (for "Add as a question") ---------
+
+const planned = new Set<string>();
+const listeners = new Set<() => void>();
+/** The note pane says whether its note has a plan; the source viewer reads it. */
+export function setHasPlan(noteId: string, has: boolean): void {
+  if (planned.has(noteId) === has) return;
+  if (has) planned.add(noteId); else planned.delete(noteId);
+  listeners.forEach((f) => f());
+}
+export function hasPlan(noteId: string | null | undefined): boolean {
+  return !!noteId && planned.has(noteId);
+}
+export function onPlansChange(f: () => void): () => void {
+  listeners.add(f);
+  return () => { listeners.delete(f); };
 }

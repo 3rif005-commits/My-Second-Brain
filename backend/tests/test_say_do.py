@@ -232,3 +232,25 @@ async def test_after_the_job_adds_an_exercise_the_same_turn_can_solve_it():
     job_reply = next(m for m in stream.requests[1] if m.get("role") == "tool")
     assert 'worksheet.solve with part "2"' in job_reply["content"]
     assert [a["tool"] for a in record.actions] == ["workspace.run_job", "worksheet.solve"]
+
+
+@pytest.mark.asyncio
+async def test_the_chat_can_add_a_question_the_plan_missed_then_solve_it():
+    # AI parity with the sheet's "Add as a question" (CLAUDE.md).
+    ws = WorksheetTurn("note-1", PLAN_ROWS)
+    added = {"key": "2.3", "title": "(c) Broïda delay", "parent_key": "2", "html": "<h3 data-unit=\"2.3\">…</h3>",
+             "after": "2.2"}
+    stream = _Scripted([call("c1", "worksheet.add_question", {"passage": "c) Estimate the delay L.", "page": 2}),
+                        call("c2", "worksheet.solve", {"part": "2.3"}),
+                        say("Added (c) and it is being written in the note.")])
+    rows = PLAN_ROWS + [{"key": "2.3", "parent_key": "2", "label": "(c)", "title": "(c) Broïda delay",
+                         "state": "planned"}]
+    with patch("services.workspace.units.add_question", return_value=added) as add, \
+            patch("services.workspace.units.load_rows", return_value=rows):
+        events, record = await _run(stream, tools=[{"name": "worksheet.add_question"}],
+                                    workspace_note="note-1", note_turn=TURN, worksheet_turn=ws)
+    assert add.call_args.args[2:] == ("c) Estimate the delay L.", 2)
+    ev = next(e for e in events if e["type"] == "unit_added")
+    assert ev["note_id"] == "note-1" and ev["after"] == "2.2" and ev["key"] == "2.3"
+    assert any(e["type"] == "unit_solve" and e["key"] == "2.3" for e in events)
+    assert [a["tool"] for a in record.actions] == ["worksheet.add_question", "worksheet.solve"]

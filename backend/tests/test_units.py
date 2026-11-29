@@ -688,3 +688,63 @@ def test_a_rule_no_solution_uses_or_a_box_for_another_rule_is_refused(monkeypatc
     exercises = _rule_note(monkeypatch, RuleModel(other))
     with pytest.raises(ValueError, match="another rule"):
         units.refresh_rule.__wrapped__("n", "u", "Wave speed relation", exercises)
+
+
+# ── add as a question (docs/plans/2026-11-28-units-phase2.md §2) ─────────────
+
+def _add_env(monkeypatch, answer):
+    p = plan()
+    rows = _rows_of(p, written={"1", "1.1", "1.2"})
+    for i, r in enumerate(rows):
+        r["position"] = i
+    calls, inserted, moved = [], [], {}
+
+    class DB:
+        def table(self, name):
+            return self
+        def insert(self, rs):
+            inserted.extend(rs)
+            return self
+        def execute(self):
+            return self
+
+    def model(prefix, note, cap):
+        calls.append(note)
+        return json.dumps(answer)
+    monkeypatch.setattr(units, "_runner", lambda n, u: (units.Runner("S", [SHEET, COURSE], model), ["s1", "s2"], None))
+    monkeypatch.setattr(units, "load_rows", lambda n, u: rows)
+    monkeypatch.setattr(units, "plan_from_rows", lambda r, s: p)
+    monkeypatch.setattr(units, "_db", lambda: DB())
+    monkeypatch.setattr(units, "update_unit", lambda n, u, k, f: moved.__setitem__(k, f["position"]))
+    return calls, inserted, moved
+
+
+def test_a_missed_part_joins_its_exercise_after_its_last_part(monkeypatch):
+    calls, inserted, moved = _add_env(monkeypatch, {
+        "parent": "1", "label": "(c)", "title": "Wavelength in glass",
+        "question": "Find the wavelength in glass of index 1.5.", "quote": "Find the wavelength in glass",
+        "kind": "Short", "rules": ["wave relation"], "importance": "orange"})
+    out = units.add_question.__wrapped__("n", "u", "c) Find the wavelength in glass of index 1.5.", 1)
+    assert out["key"] == "1.3" and out["after"] == "1.2" and "before" not in out
+    row = inserted[0]
+    assert row["parent_key"] == "1" and row["depth"] == 3 and row["state"] == "planned"
+    assert row["title"] == "(c) Wavelength in glass" and row["resource_id"] == "s1"
+    assert 'data-unit="1.3"' in out["html"] and "Not solved yet" in out["html"]
+    # everything after it moved down one place: exercise 2 and the revision sheet
+    assert set(moved) == {"2", "revision"} and row["position"] == 4     # right after (b), at 3
+    assert "selected this passage" in calls[0] and "1.2: (b) Intensity" in calls[0]
+
+
+def test_a_question_of_no_exercise_is_a_new_exercise_before_the_sheet(monkeypatch):
+    _, inserted, _ = _add_env(monkeypatch, {"parent": "new", "label": "Exercise 03", "topic": "Photons",
+                                            "question": "Find the photon energy.", "quote": "photon energy"})
+    out = units.add_question.__wrapped__("n", "u", "Exercise 3. Find the photon energy of the laser.", 2)
+    assert out["key"] == "3" and out["before"] == "revision"
+    assert inserted[0]["parent_key"] == "" and inserted[0]["title"] == "Exercise 03 · Photons"
+
+
+def test_a_question_already_in_the_plan_is_refused_without_a_call(monkeypatch):
+    calls, inserted, _ = _add_env(monkeypatch, {})
+    with pytest.raises(ValueError, match="already in the plan: 1.1"):
+        units.add_question.__wrapped__("n", "u", "a) Find the frequency of the wave.", 1)
+    assert calls == [] and inserted == []

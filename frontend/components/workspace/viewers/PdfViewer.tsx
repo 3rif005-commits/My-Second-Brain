@@ -10,7 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Document, Page, pdfjs } from "react-pdf";
 import "react-pdf/dist/Page/TextLayer.css";
 import "react-pdf/dist/Page/AnnotationLayer.css";
-import { Check, ChevronLeft, ChevronRight, Copy, CornerDownRight, MapPin, Minus, Plus, Sigma, Sparkles, X } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Copy, CornerDownRight, ListPlus, MapPin, Minus, Plus, Sigma, Sparkles, X } from "lucide-react";
 import { IconButton } from "@/components/ui";
 import { useAIPanel } from "@/context/AIPanelContext";
 import { useAddLabel } from "../writingTarget";
@@ -20,6 +20,7 @@ import { ActionBar, ActionButton, ActionLabel, ActionSeparator } from "./ActionB
 import { pageHeight, pagesToRender } from "./pageWindow";
 import { pageOfNode } from "../sendBlocks";
 import { markTextRun, passagesByPage, type Passage } from "./passageMarks";
+import { ADD_QUESTION_EVENT, hasPlan, onPlansChange, type AddQuestionDetail } from "@/lib/units";
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL(
   "pdfjs-dist/build/pdf.worker.min.mjs", import.meta.url
@@ -52,6 +53,12 @@ export function PdfViewer({ resource, onPosition, onAction, seekRef, passages }:
   const [numPages, setNumPages] = useState(0);
   const [active, setActive] = useState<{ el: WsElement; x: number; y: number } | null>(null);
   const [selection, setSelection] = useState<{ text: string; x: number; y: number; page?: number } | null>(null);
+  // Beside the note this sheet belongs to, when that note has a worksheet plan.
+  const [worksheet, setWorksheet] = useState(() => hasPlan(resource.note_id));
+  useEffect(() => {
+    setWorksheet(hasPlan(resource.note_id));
+    return onPlansChange(() => setWorksheet(hasPlan(resource.note_id)));
+  }, [resource.note_id]);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const { showToast } = useToast();
@@ -366,6 +373,16 @@ export function PdfViewer({ resource, onPosition, onAction, seekRef, passages }:
           }}>
             <CornerDownRight size={12} /> {addLabel}
           </ActionButton>
+          {worksheet && (
+            <ActionButton title="A question the worksheet's list missed: add it to the plan and the note, ready to solve" onClick={() => {
+              window.dispatchEvent(new CustomEvent<AddQuestionDetail>(ADD_QUESTION_EVENT, { detail: {
+                noteId: resource.note_id, text: selection.text, page: selection.page ?? currentPage.current } }));
+              setSelection(null);
+              window.getSelection()?.removeAllRanges();
+            }}>
+              <ListPlus size={12} /> Add as a question
+            </ActionButton>
+          )}
           <ActionButton title="Ask the AI about the selected text" onClick={() => {
             const p = selection.page ?? currentPage.current;
             ai.ask(`About this passage (p. ${p}): "${selection.text}" — `);

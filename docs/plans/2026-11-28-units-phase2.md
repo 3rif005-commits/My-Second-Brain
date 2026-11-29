@@ -62,6 +62,10 @@ The live Exercise 3 band fails on both F1 and F2.
   box under Rules & formulas; one call with the solutions whose Rule line names it (and the box
   as it is); its colour is kept so the sheet's caps hold; Keep / Back to old
   (`units.refresh_rule`, `POST /notes/{id}/units/rule`, `RuleMarks`). 2026-11-29.
-- **Add as a question**: select a passage in the sheet → a new part in the plan and the note.
+- [x] **Add as a question**: select a passage in the sheet → a new part in the plan and the note.
+  One short call places it (under its exercise, after its last part; or a new exercise before
+  the revision sheet); a passage already in the plan is refused with no call; later rows move
+  down one place; the skeleton is bound and Solve on its mark writes it. Offered only beside a
+  note with a plan. The chat has the same (`worksheet.add_question`, AI parity). 2026-11-29.
 - **Chat → a part**: the chat may propose a fix to a part as a suggestion (Keep / Back),
   instead of refusing.

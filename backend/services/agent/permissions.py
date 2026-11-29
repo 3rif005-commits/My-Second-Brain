@@ -141,6 +141,7 @@ _TOOL_MIN_TIER: dict[str, Tier] = {
     "note.insert_live":         Tier.INTERNAL_API,
     # Hands a worksheet part to the note's solver (the student keeps or goes back).
     "worksheet.solve":          Tier.INTERNAL_API,
+    "worksheet.add_question":   Tier.INTERNAL_API,
 }
 
 
