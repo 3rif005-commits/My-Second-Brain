@@ -461,6 +461,25 @@ def test_a_boolean_answer_is_checked_by_code_not_by_the_model():
     assert model.calls == []
 
 
+def test_a_gate_list_answer_is_checked_by_code_too():
+    # ESD 2 Tutorial 3, exercise 3 (live 2026-11-28): the band listed the PAL's AND terms.
+    p = {"units": [
+        {"key": "", "parent_key": None, "depth": 1, "label": "", "title": "T", "question": ""},
+        {"key": "3", "parent_key": "", "depth": 2, "label": "Ex 3", "title": "PAL",
+         "question": r"Design a PAL for $F_1(ABCD) = \sum(2,12,13)$ and $F_2(ABCD) = \sum(1,2,8,12,13)$."}],
+         "rules": []}
+    model = CheckModel({})
+    wrong = band(r"<strong>Answer:</strong> PAL with 4 AND gates: $\bar A \bar B D$, $ABD$, "
+                 r"$\bar A \bar B C$, $A \bar B \bar C$.")
+    out = units.Runner("S", [SHEET], model).check(p, "3", {"3": wrong})
+    assert out[0]["verdict"] == "differ" and out[0]["blind"] == "computed on every input"
+    assert "cannot be made from the listed gates" in out[0]["why"]
+    right = band(r"<strong>Answer:</strong> AND gates: $AB\bar C$, $\bar A\bar B C\bar D$, "
+                 r"$\bar A\bar B\bar C D$, $A\bar B\bar C\bar D$.")
+    assert units.Runner("S", [SHEET], model).check(p, "3", {"3": right})[0]["verdict"] == "agree"
+    assert model.calls == []
+
+
 def test_no_band_is_unsure_and_costs_nothing():
     model = CheckModel({})
     out = units.Runner("S", [SHEET], model).check(plan(), "2", {"2": "<p>my own working</p>"})

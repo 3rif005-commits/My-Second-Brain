@@ -682,8 +682,10 @@ def computed_corrections(html: str, units: list[dict], everyone: list[dict]) -> 
             if not items:
                 continue
             lines = "".join(
-                f"<p>${it['name'][0]}_{{{it['name'][1:]}}}$ as written is wrong for minterm"
-                f"{'s' if len(it['bad']) > 1 else ''} {', '.join(map(str, it['bad'][:6]))}"
+                f"<p>${it['name'][0]}_{{{it['name'][1:]}}}$ "
+                + ("cannot be made from the listed gates: none that covers only its 1s reaches minterm"
+                   if it.get("gates") else "as written is wrong for minterm")
+                + f"{'s' if len(it['bad']) > 1 else ''} {', '.join(map(str, it['bad'][:6]))}"
                 + (f". Correct simplest form: ${it['name'][0]}_{{{it['name'][1:]}}} = {it['latex']}$"
                    if it.get("latex") else "") + ".</p>"
                 for it in items).replace("_{}", "")
@@ -995,7 +997,11 @@ class Runner:
             got = {}
             for t in texts:
                 got.update(logic_check.answer_functions(t))
-            if refs and any(name in refs for name in got):
+            # A gate list (a PAL's AND terms, no `F = …`) is decided by code too.
+            gates = [it for t in texts for it in logic_check.gate_items(asked, t)] if refs else []
+            if refs and (any(name in refs for name in got) or gates
+                         or any(logic_check.gate_terms(t, logic_check._ones(r)[0])
+                                for t in texts for r in refs.values() if logic_check._ones(r))):
                 # Code knows the answer: every input checked, no model needed.
                 probs = [p for t in texts for p in logic_check.check(asked, t)]
                 results[u["key"]] = {"key": u["key"], "verdict": "differ" if probs else "agree",

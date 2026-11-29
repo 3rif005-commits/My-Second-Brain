@@ -67,3 +67,38 @@ def test_every_textbook_function_is_minimised_exactly():
         f = lc.evaluate(sop, names)
         got = {i for i, bits in enumerate(it.product([False, True], repeat=n)) if f(dict(zip(names, bits)))}
         assert got == ones, (ones, sop)
+
+
+# ── an answer written as a list of gates (docs/plans/2026-11-28-units-phase2.md, item 9) ──
+
+LIVE_Q = r"Design a PAL for $F_1(ABCD) = \sum(2,12,13)$ and $F_2(ABCD) = \sum(1,2,8,12,13)$."
+
+
+def test_the_live_pal_gate_list_is_caught_by_code():
+    """ESD 2 Tutorial 3, exercise 3, as Qwen answered it (2026-11-28): only the AI check saw it."""
+    band = r"Answer: PAL with 4 AND gates: $\bar A \bar B D$, $ABD$, $\bar A \bar B C$, $A \bar B \bar C$."
+    probs = lc.check(LIVE_Q, band)
+    assert len(probs) == 2
+    assert probs[0].startswith("F1 cannot be made from the listed gates") and "2, 12, 13" in probs[0]
+    assert probs[1].startswith("F2") and "1, 2, 8, 12, 13" in probs[1]
+    assert "a correct simplest form is F1 = " in probs[0]
+    assert [it["name"] for it in lc.wrong_items(LIVE_Q, band)] == ["F1", "F2"]
+
+
+def test_a_gate_list_that_can_make_every_function_passes():
+    # F1 = ABC' + A'B'CD'; F2 = ABC' + A'B'CD' + A'B'C'D + AB'C'D'
+    band = (r"Answer: AND gates: $AB\bar C$, $\bar A\bar B C\bar D$, $\bar A\bar B\bar C D$, "
+            r"$A\bar B\bar C\bar D$.")
+    assert lc.check(LIVE_Q, band) == []
+
+
+def test_one_missing_gate_names_the_minterm_it_leaves():
+    band = r"Answer: AND gates: $AB\bar C$, $\bar A\bar B C\bar D$, $\bar A\bar B\bar C D$."
+    probs = lc.check(LIVE_Q, band)
+    assert len(probs) == 1 and probs[0].startswith("F2") and "minterm 8" in probs[0]
+
+
+def test_prose_and_f_equals_bands_are_not_read_as_gate_lists():
+    assert lc.gate_terms(r"Answer: the PAL uses $4$ AND gates and $2$ outputs.", list("ABCD")) == []
+    assert lc.gate_terms(r"Answer: $F_1 = AB\bar C$, $F_2 = AB$", list("ABCD")) == []
+    assert lc.check(LIVE_Q, r"Answer: one gate, $AB\bar C$.") == []      # one term: not a list

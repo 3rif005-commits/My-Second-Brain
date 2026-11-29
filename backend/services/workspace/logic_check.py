@@ -243,9 +243,9 @@ def wrong_inputs(ref: dict, answer: str) -> list[int] | None:
 
 def wrong_items(question: str, band_text: str) -> list[dict]:
     """[{name, bad: [minterms], right: plain text, latex}] for each answered
-    function that is not the asked one."""
+    function that is not the asked one (a gate list: each function it can't make)."""
     refs = reference_functions(question)
-    items = []
+    items = gate_items(question, band_text) if refs else []
     for name, expr in (answer_functions(band_text).items() if refs else []):
         ref = refs.get(name) or (next(iter(refs.values())) if len(refs) == 1 and name in ("F", "Y") else None)
         if ref is None:
@@ -257,12 +257,82 @@ def wrong_items(question: str, band_text: str) -> list[dict]:
     return items
 
 
+# ── an answer written as a list of gates (a PAL's AND terms) ────────────────
+#
+# Live 2026-11-28, ESD 2 Tutorial 3, exercise 3: "PAL with 4 AND gates: $\bar A\bar BD$,
+# $ABD$, $\bar A\bar BC$, $A\bar B\bar C$." — no `F = …`, so the exact check never ran
+# and only the AI check (a model) caught it. Code can still decide: a term may feed an
+# output only if it covers nothing but that output's 1s (and don't-cares); the terms that
+# may feed it must together cover all its 1s. Any 1 they can't reach is wrong for every
+# way of wiring the gates.
+
+_MATH = re.compile(r"\$([^$]+)\$")
+
+
+def _ones(ref: dict) -> tuple[list[str], set[int], set[int]] | None:
+    """(variables, 1s, don't-cares) of an asked function, minterm numbers MSB first."""
+    if "ones" in ref:
+        return ref["names"], set(ref["ones"]), set(ref["dc"])
+    names = _variables(ref["expr"])
+    f = evaluate(ref["expr"], names) if names and len(names) <= MAX_VARS else None
+    if f is None:
+        return None
+    ones = {i for i, bits in enumerate(itertools.product([False, True], repeat=len(names)))
+            if f(dict(zip(names, bits)))}
+    return names, ones, set()
+
+
+def gate_terms(band: str, names: list[str]) -> list[set[int]]:
+    """The product terms a band lists in $…$, as minterm sets — [] when it is not a
+    list of at least two plain products over `names` (an `F = …` band is read as such)."""
+    if answer_functions(band):
+        return []
+    terms = []
+    for m in _MATH.finditer(band or ""):
+        expr = m.group(1).strip()
+        if "=" in expr or "+" in _plain(expr):
+            continue
+        f = evaluate(expr, names)
+        if f is None:
+            continue
+        cover = {i for i, bits in enumerate(itertools.product([False, True], repeat=len(names)))
+                 if f(dict(zip(names, bits)))}
+        if cover and len(cover) < 2 ** len(names):
+            terms.append(cover)
+    return terms if len(terms) >= 2 else []
+
+
+def gate_items(question: str, band: str) -> list[dict]:
+    """[{name, bad, right, latex}] for each asked function no wiring of the listed
+    gates can make. [] when the band is not a gate list or every function is reachable."""
+    out = []
+    for name, ref in reference_functions(question).items():
+        got = _ones(ref)
+        if got is None:
+            continue
+        names, ones, dc = got
+        terms = gate_terms(band, names)
+        if not terms:
+            continue
+        reach = set().union(*[t for t in terms if t <= ones | dc] or [set()])
+        bad = sorted(ones - reach)
+        if bad:
+            out.append({"name": name, "bad": bad, "right": simplest(ref), "latex": simplest_latex(ref),
+                        "gates": True})
+    return out
+
+
 def check(question: str, band_text: str) -> list[str]:
     """Problems for a part: each answered function that is not the asked one."""
     refs = reference_functions(question)
     if not refs:
         return []
     out = []
+    for it in gate_items(question, band_text):
+        shown = ", ".join(str(b) for b in it["bad"][:6]) + ("…" if len(it["bad"]) > 6 else "")
+        out.append(f"{it['name']} cannot be made from the listed gates: no product term that covers "
+                   f"only its 1s reaches minterm{'s' if len(it['bad']) > 1 else ''} {shown}"
+                   + (f"; a correct simplest form is {it['name']} = {it['right']}" if it["right"] else ""))
     for name, expr in answer_functions(band_text).items():
         ref = refs.get(name) or (next(iter(refs.values())) if len(refs) == 1 and name in ("F", "Y") else None)
         if ref is None:

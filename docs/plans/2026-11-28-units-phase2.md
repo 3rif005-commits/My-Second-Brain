@@ -49,6 +49,11 @@ and the difference listed twice in the menu; a line cut inside a formula.
 
 Cost and time: Check all ≈ 40 s; one part ≈ 2½ min once (Qwen thinking).
 Gap found: a band that lists product terms instead of `F = …` escapes the exact logic check.
+**Closed 2026-11-29:** a band that lists gates (≥ 2 plain product terms, no `F = …`) is checked
+by code: a term may feed an output only if it covers nothing but that output's 1s (and
+don't-cares); a 1 none of them reaches is wrong for every wiring. In the free checks, the
+computed box under the band, and the AI check (verdict "computed on every input", no model).
+The live Exercise 3 band fails on both F1 and F2.
 
 ## 2. Later in this phase
 
