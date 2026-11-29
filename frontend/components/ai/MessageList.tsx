@@ -39,6 +39,11 @@ export type StreamItem =
       /** Where it ran and why (routing). `private`: written from private
        *  notes on the device — a later cloud turn gets a placeholder. */
       route?: RouteInfo; private?: boolean;
+      /** What this reply really did (engine TurnRecord): replayed in the history the
+       *  next turn reads, so the model sees outcomes, not its own claims. */
+      actions?: { id: string; what: string }[];
+      /** It says it changed something, and nothing was changed. */
+      unbackedClaim?: boolean;
       /** The question it answers — "Ask again on…" replays it. */
       query?: string;
       /** The notes this answer was given to read (after the privacy gate),

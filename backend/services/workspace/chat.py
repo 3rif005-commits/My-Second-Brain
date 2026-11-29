@@ -185,13 +185,16 @@ def summarize_result(result: dict) -> str:
         x = result.get("extended")
         if x is not None:
             # A second map on a note that already had one: only the missing parts went in.
+            # No button names here: this line is read by the model too, and "Solve the
+            # rest writes the new ones" sent the student after a button the card doesn't
+            # have (live 2026-11-29). The card and the note show their own buttons.
             if not x.get("added"):
                 return (f"every exercise was already in the note's plan ({f.get('exercises', 0)} "
-                        "exercises) — nothing new to add; Solve the rest writes what is left")
-            return (f"added {x['added']} exercise{'s' if x['added'] != 1 else ''} to the note's plan "
-                    f"(kept the {x.get('kept', 0)} already there, with their answers) — now "
-                    f"{f.get('exercises', 0)} exercises and {f.get('questions', 0)} questions; "
-                    "Solve the rest writes the new ones")
+                        "exercises) — nothing new to add")
+            return (f"added {x['added']} exercise{'s' if x['added'] != 1 else ''} to the note's plan, "
+                    f"before the revision sheet (the {x.get('kept', 0)} already there keep their "
+                    f"answers) — now {f.get('exercises', 0)} exercises and {f.get('questions', 0)} "
+                    "questions")
         # Read by the model AND shown in a restored chat: written for the person.
         return (f"found {f.get('exercises', 0)} exercises and {f.get('questions', 0)} questions. "
                 "The list is in the note and each question is tinted in the sheet; "

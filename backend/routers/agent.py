@@ -65,19 +65,27 @@ async def agent_endpoint(
     async def stream():
         last_assistant_text = ""
         route: dict | None = None
+        actions: dict | None = None
         async for ev in run_turn(body, user_id=user_id, skill_registry=registry):
             # Override thread_id with our own so the row matches the SSE
             if ev.get("type") == "done":
                 ev = {**ev, "thread_id": thread_id}
             if ev.get("type") == "text":
                 last_assistant_text += ev["content"]
+            if ev.get("type") == "retract":
+                # A reply the engine took back (it claimed what it hadn't done, or
+                # was cut off): the thread keeps what the student is left seeing.
+                n = int(ev.get("chars") or 0)
+                last_assistant_text = last_assistant_text[:-n] if n else last_assistant_text
             if ev.get("type") == "route":
                 route = ev
+            if ev.get("type") == "turn_actions":
+                actions = ev
             yield "data: " + json.dumps(ev) + "\n\n"
 
         # Persist assistant message after stream completes
         _append_assistant_message_to_thread(thread_id, last_assistant_text,
-                                            route=route)
+                                            route=route, actions=actions)
         yield "data: [DONE]\n\n"
 
     return StreamingResponse(stream(), media_type="text/event-stream")
@@ -148,7 +156,8 @@ _ROUTE_KEPT = ("decision_id", "slot", "provider", "model", "decided_by",
 
 
 def _append_assistant_message_to_thread(thread_id: str, content: str,
-                                        route: dict | None = None) -> None:
+                                        route: dict | None = None,
+                                        actions: dict | None = None) -> None:
     if not content:
         return
     supabase = get_supabase()
@@ -168,6 +177,12 @@ def _append_assistant_message_to_thread(thread_id: str, content: str,
         # placeholder instead of this text (engine._history).
         message["private"] = bool(route.get("private_used"))
         message["route"] = {k: route.get(k) for k in _ROUTE_KEPT}
+    if actions is not None:
+        # What the reply really did (engine.TurnRecord): replayed in the history the
+        # next turn reads, so the model sees outcomes, not its own claims.
+        message["actions"] = [{"id": a.get("id"), "what": a.get("what")}
+                              for a in actions.get("actions") or []][:40]
+        message["changed"] = bool(actions.get("changed"))
     messages = existing["messages"] + [message]
     update: dict = {"messages": messages}
     # First assistant reply → set a short auto-title if the title was the

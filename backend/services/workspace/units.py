@@ -1370,7 +1370,11 @@ def _extend_plan(note_id: str, user_id: str, runner: "Runner", plan: dict,
             "before": "revision", "source_ids": source_ids, "units": public(rows),
             "found": {"exercises": len(children(merged["units"], "")),
                       "questions": len(leaves(merged["units"]))},
-            "extended": {"added": len(fresh), "kept": len(matched)},
+            # kept: the exercises the plan already had (all keep their answers) — not how
+            # many of this map's matched them: a map focused on one new exercise said
+            # "the 0 already there kept their answers" with two there (live 2026-11-29).
+            "extended": {"added": len(fresh), "kept": len(old_ex),
+                         "keys": [str(top + i) for i in range(1, len(fresh) + 1)]},
             "solve": estimate_solve(runner, merged, user_id)}
 
 

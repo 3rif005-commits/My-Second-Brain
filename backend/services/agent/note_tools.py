@@ -69,6 +69,38 @@ class NoteTurn:
             raise NoteOpError(f"No block {r} in the open note. Use an id from the outline.")
         raise NoteOpError(f"{r} matches several blocks; give more of the id.")
 
+    def index(self, block_id: str) -> int:
+        return next(i for i, b in enumerate(self.outline) if str(b.get("id")) == block_id)
+
+    def depth(self, i: int) -> int:
+        return int(self.outline[i].get("depth") or 0)
+
+    def under(self, i: int) -> int:
+        """How many blocks are nested under outline line i (its children, theirs…)."""
+        d, n = self.depth(i), 0
+        for b in self.outline[i + 1:]:
+            if int(b.get("depth") or 0) <= d:
+                break
+            n += 1
+        return n
+
+    def run(self, first: str, last: str) -> tuple[list[str], int]:
+        """Blocks `first` to `last` at one level, in page order → (their ids, how many
+        blocks go with them, nested ones included). Live 2026-11-29: 49 blocks of a
+        failed attempt took one call each, ten a turn, one Keep/Undo each."""
+        a, b = self.index(first), self.index(last)
+        if b < a:
+            raise NoteOpError("`through` must come after `id` in the note.")
+        d = self.depth(a)
+        if self.depth(b) != d:
+            raise NoteOpError("`id` and `through` must be at the same level (same indentation "
+                              "in the outline).")
+        if any(self.depth(k) < d for k in range(a, b + 1)):
+            raise NoteOpError("`id` and `through` are in different sections; delete each "
+                              "section's run separately, or the section's heading.")
+        ids = [str(self.outline[k]["id"]) for k in range(a, b + 1) if self.depth(k) == d]
+        return ids, (b - a + 1) + self.under(b)
+
     def label(self, block_id: str) -> str:
         """How a block is named to the student: its type and first words."""
         b = next((x for x in self.outline if x.get("id") == block_id), None)
@@ -85,32 +117,84 @@ _TYPE_NAMES = {"heading": "heading", "paragraph": "paragraph", "table": "table",
                "numberedListItem": "list item", "toggleListItem": "toggle", "image": "image"}
 
 
-def render_outline(turn: NoteTurn) -> str:
-    """The outline as the model reads it: `[id] type: first words`, indented by depth."""
-    if not turn.outline:
+def _line(b: dict) -> str:
+    bid = str(b.get("id") or "")[:SHORT]
+    depth = int(b.get("depth") or 0)
+    kind = str(b.get("type") or "block")
+    if kind == "heading":
+        kind = f"h{b.get('level') or 2}"
+    text = re.sub(r"\s+", " ", str(b.get("text") or "")).strip()[:110]
+    return f"{'  ' * min(depth, 6)}[{bid}] {kind}" + (f": {text}" if text else "")
+
+
+def _runs(outline: list[dict]) -> list[list[int]]:
+    """The outline's non-heading lines, in runs between headings."""
+    runs: list[list[int]] = []
+    cur: list[int] = []
+    for i, b in enumerate(outline):
+        if b.get("type") == "heading":
+            if cur:
+                runs.append(cur)
+            cur = []
+        else:
+            cur.append(i)
+    if cur:
+        runs.append(cur)
+    return runs
+
+
+def render_outline(turn: NoteTurn, budget: int = OUTLINE_LINES) -> str:
+    """The outline as the model reads it: `[id] type: first words`, indented by depth.
+
+    Over the budget, every heading still shows and each run of other blocks keeps
+    its first lines; the rest of the run folds into one line naming its first and
+    last ids — so the end of a long note is never just cut off (live 2026-11-29:
+    the answer key was past line 220 and invisible), and a folded run can still be
+    deleted in one call (`through`)."""
+    out = turn.outline
+    if not out:
         return "(the note is empty)"
-    lines = []
-    for b in turn.outline[:OUTLINE_LINES]:
-        bid = str(b.get("id") or "")[:SHORT]
-        depth = int(b.get("depth") or 0)
-        kind = str(b.get("type") or "block")
-        if kind == "heading":
-            kind = f"h{b.get('level') or 2}"
-        text = re.sub(r"\s+", " ", str(b.get("text") or "")).strip()[:110]
-        lines.append(f"{'  ' * min(depth, 6)}[{bid}] {kind}" + (f": {text}" if text else ""))
-    rest = len(turn.outline) - OUTLINE_LINES
-    if rest > 0:
-        lines.append(f"[… {rest} more blocks not shown …]")
-    return "\n".join(lines)
+    if len(out) <= budget:
+        return "\n".join(_line(b) for b in out)
+    runs = _runs(out)
+    heads = len(out) - sum(len(r) for r in runs)
+    keep = 0
+    for k in range(12, -1, -1):
+        if heads + sum(min(len(r), k) + (len(r) > k) for r in runs) <= budget:
+            keep = k
+            break
+    shown: dict[int, str] = {}
+    for r in runs:
+        for i in r[:keep]:
+            shown[i] = _line(out[i])
+        hidden = r[keep:]
+        if hidden:
+            first, last = out[hidden[0]], out[hidden[-1]]
+            pad = "  " * min(int(first.get("depth") or 0), 6)
+            shown[hidden[0]] = (f"{pad}[… {len(hidden)} blocks folded: [{str(first.get('id'))[:SHORT]}]"
+                                f" … [{str(last.get('id'))[:SHORT]}] …]")
+            for i in hidden[1:]:
+                shown[i] = ""
+    lines = [(_line(b) if b.get("type") == "heading" else shown.get(i, ""))
+             for i, b in enumerate(out)]
+    return "\n".join(x for x in lines if x)
 
 
 NOTICE = """
 CHANGING THE OPEN NOTE. The note beside you is outlined at the end of the user's
-message, one block per line: [id] type: first words. To change it, use the note tools
-— never ask the student to paste or insert something you could place yourself:
-- note.insert(after, html): new blocks after a block id ("start" / "end" for the ends);
-- note.replace(id, html): one block rewritten (a heading takes the section under it);
-- note.delete(id);
+message, one block per line: [id] type: first words. INDENTATION IS NESTING: a heading
+holds its section as children, so the lines indented under it are that section. To
+change the note, use the note tools — never ask the student to paste or insert
+something you could place yourself:
+- note.insert(after, html): new blocks right after a block, at that block's level
+  ("start" / "end" for the ends of the note). After a section's heading = after the
+  whole section; after a line inside a section = inside that section. A new section
+  of its own goes after the previous section's heading, not after its last line;
+- note.replace(id, html): one block rewritten — a heading is replaced WITH its section;
+- note.delete(id, through?): one block — a heading goes WITH its whole section; with
+  `through`, every block from id to through (same level, page order) in ONE call;
+- a line "[… 12 blocks folded: [id1] … [id2] …]" stands for blocks not shown: their
+  ids work, and id1 … id2 can be deleted with through;
 - note.insert_live(after | replace, kind, code, title): a diagram (kind "mermaid": Mermaid
   source) or a live page (kind "html": a self-contained HTML/CSS/JS page — a graph, a
   simulation, a calculator). Pass the code as is.
@@ -120,7 +204,9 @@ WARNING|CAUTION|FORMULA|EXAM">…</div>, toggles <details><summary>…</summary>
 colours <span data-style-type="textColor" data-value="red">…</span>. No <script> or <style>
 there — a page goes through note.insert_live.
 Each change is shown to the student, who keeps or undoes it: make one change per call, in
-the place the student means, and say in one line what you changed.
+the place the student means, and say in one line what you changed — only what a tool
+result in this turn shows. Nothing changes without a tool call: never write that you
+inserted, removed or drew something you did not call a tool for.
 """.strip()
 
 
@@ -133,12 +219,18 @@ SCHEMAS: list[dict] = [
          "html": {"type": "string", "description": "the new blocks, in this app's HTML"}},
          "required": ["after", "html"]}},
     {"name": "note.replace",
-     "description": "Rewrite one block of the open note (a heading: the heading itself).",
+     "description": "Rewrite one block of the open note. A heading is replaced together with "
+                    "the section nested under it.",
      "input_schema": {"type": "object", "properties": {
          "id": {"type": "string"}, "html": {"type": "string"}}, "required": ["id", "html"]}},
     {"name": "note.delete",
-     "description": "Remove one block from the open note.",
-     "input_schema": {"type": "object", "properties": {"id": {"type": "string"}},
+     "description": "Remove a block from the open note (a heading: with its whole section). "
+                    "With `through`, remove every block from `id` to `through` — same level, "
+                    "page order — in one change.",
+     "input_schema": {"type": "object", "properties": {
+         "id": {"type": "string", "description": "the first (or only) block to remove"},
+         "through": {"type": "string", "description": "optional: the last block of the run, "
+                                                      "at the same level as id"}},
                       "required": ["id"]}},
     {"name": "note.insert_live",
      "description": "Put a diagram (Mermaid) or a live HTML page (graph, simulation, "
@@ -207,18 +299,60 @@ def live_block(kind: str, code: str, title: str) -> str:
 
 # ── the tools ───────────────────────────────────────────────────────────────
 
-def execute(tool: str, args: dict, turn: NoteTurn) -> tuple[dict, dict]:
+_HEADING = re.compile(r"<h[1-4][^>]*>(.*?)</h[1-4]>", re.I | re.S)
+_EXERCISE_TITLE = re.compile(r"^\s*(?:exercise|exercice|exo)\s*0*(\d+)\s*(?:[·:.\-–—(]|$)", re.I)
+
+
+def _no_hand_written_exercise(html: str, worksheet: "WorksheetTurn | None") -> None:
+    """A worksheet exercise is written by the worksheet solver, never by hand.
+    Live 2026-11-29: the job had just handed Exercise 3 to the note's solver,
+    and the chat wrote it as well with note.insert — two Exercise 3s, the
+    chat's with the wrong method, nested inside Exercise 2."""
+    if worksheet is None:
+        return
+    for m in _HEADING.finditer(html or ""):
+        title = _html.unescape(re.sub(r"<[^>]+>", "", m.group(1)))
+        num = _EXERCISE_TITLE.match(title)
+        if not num:
+            continue
+        n = int(num.group(1))
+        ex = next((u for u in worksheet.units()
+                   if u.get("parent_key") == "" and _number(u) == n), None)
+        if ex:
+            raise NoteOpError(f"Exercise {n} is in the worksheet plan (part \"{ex['key']}\"): it "
+                              "is written with worksheet.solve, never with note.insert. Call "
+                              f"worksheet.solve with part \"{ex['key']}\".")
+        raise NoteOpError(f"Exercise {n} is not in the worksheet plan yet. Run the solve-worksheet "
+                          f"job (focus \"Exercise {n}\") to add it, then worksheet.solve — never "
+                          "write a worksheet exercise yourself.")
+
+
+def execute(tool: str, args: dict, turn: NoteTurn,
+            worksheet: "WorksheetTurn | None" = None) -> tuple[dict, dict]:
     """→ (what the model is told, the operation for the browser)."""
     if tool == "note.delete":
         bid = turn.resolve(args.get("id"))
-        op = {"action": "delete", "target": bid}
-        what = f"remove the {turn.label(bid)}"
+        if args.get("through") not in (None, ""):
+            last = turn.resolve(args.get("through"))
+            ids, total = turn.run(bid, last)
+            op = {"action": "delete", "target": bid, "through": last}
+            what = (f"remove {total} block{'s' if total != 1 else ''}, from the {turn.label(bid)} "
+                    f"to the {turn.label(last)}")
+        else:
+            op = {"action": "delete", "target": bid}
+            n = turn.under(turn.index(bid))
+            what = f"remove the {turn.label(bid)}" + (
+                f" and the {n} block{'s' if n != 1 else ''} under it" if n else "")
     elif tool == "note.replace":
         bid = turn.resolve(args.get("id"))
+        _no_hand_written_exercise(args.get("html") or "", worksheet)
         op = {"action": "replace", "target": bid, "html": convert(args.get("html") or "")}
-        what = f"rewrite the {turn.label(bid)}"
+        n = turn.under(turn.index(bid))
+        what = f"rewrite the {turn.label(bid)}" + (
+            f" and the {n} block{'s' if n != 1 else ''} under it" if n else "")
     elif tool == "note.insert":
         after = turn.resolve(args.get("after"), allow_ends=True)
+        _no_hand_written_exercise(args.get("html") or "", worksheet)
         op = {"action": "insert", "after": after, "html": convert(args.get("html") or "")}
         what = _where(turn, after, "add blocks")
     elif tool == "note.insert_live":
@@ -311,12 +445,18 @@ def _number(u: dict) -> int | None:
     return int(m.group(0)) if m else None
 
 
-def render_plan(w: WorksheetTurn) -> str:
+def render_plan(w: WorksheetTurn, present: set[str] | None = None) -> str:
+    """The plan, one part per line. `present`: the open note's block ids — a part
+    marked written whose heading is gone says so (live 2026-11-29: Exercise 01
+    (d) and (e) vanished from the note while the plan still said written)."""
     lines = []
     for u in w.units():
         depth = 0 if u.get("parent_key") == "" else 1
         state = {"planned": "not solved", "written": "written", "checked": "checked by the student",
                  "flagged": "written, something to look at"}.get(u.get("state"), u.get("state") or "")
+        if (present is not None and u.get("state") not in ("planned", None)
+                and u.get("block_id") and str(u["block_id"]) not in present):
+            state += " — but it is NO LONGER IN THE NOTE (removed)"
         lines.append(f"{'  ' * depth}{u['key']}: {u.get('title') or u.get('label') or ''} — {state}")
     return "\n".join(lines[:120])
 
@@ -326,7 +466,9 @@ THE OPEN NOTE HAS A WORKSHEET PLAN (in <worksheet_plan> with the user's message)
 continue, finish or redo an exercise or part, call worksheet.solve — the note writes it with
 the worksheet's rules and checks. NEVER solve a plan's exercise in the chat; say in one line
 that it is being written in the note. For an exercise the plan lacks, run the solve-worksheet
-job, which adds it to the plan.
+job, which adds it to the plan — then call worksheet.solve for it in the same turn. Never write
+a worksheet exercise yourself with note.insert, even when the outline doesn't show it yet: the
+note may still be writing it.
 """.strip()
 
 

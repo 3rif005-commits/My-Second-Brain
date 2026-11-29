@@ -300,6 +300,7 @@ async def _stream_anthropic(client: httpx.AsyncClient, p: Provider,
 
     # tool_use arguments arrive as partial JSON fragments keyed by block index
     open_blocks: dict[int, dict] = {}
+    stop = ""
 
     async with client.stream(
         "POST", _ANTHROPIC_URL,
@@ -336,6 +337,7 @@ async def _stream_anthropic(client: httpx.AsyncClient, p: Provider,
             elif kind == "message_delta":
                 usage_log.report(
                     output_tokens=(data.get("usage") or {}).get("output_tokens") or 0)
+                stop = (data.get("delta") or {}).get("stop_reason") or stop
 
             elif kind == "content_block_start":
                 block = data.get("content_block") or {}
@@ -361,6 +363,21 @@ async def _stream_anthropic(client: httpx.AsyncClient, p: Provider,
                     yield {"type": "tool_call", "id": slot["id"],
                            "name": slot["name"],
                            "arguments": slot["args"] or "{}"}
+    # A tool_use cut by max_tokens never gets its content_block_stop.
+    for slot in open_blocks.values():
+        yield {"type": "tool_call", "id": slot["id"], "name": slot["name"],
+               "arguments": slot["args"] or "{}"}
+    yield {"type": "stop", "reason": _stop_reason(stop)}
+
+
+def _stop_reason(raw: str | None) -> str:
+    """One word for why a round ended: "length" when the answer was cut off at
+    max_tokens (OpenAI "length", Anthropic "max_tokens"), else the provider's
+    own reason. Read by the agent loop: a cut-off round looked exactly like a
+    finished one, so "Let me delete them now." ended the turn with nothing done
+    (live 2026-11-29, docs/WORKSHEET_CHAT_DIAGNOSIS.md)."""
+    r = str(raw or "").strip().lower()
+    return "length" if r in ("length", "max_tokens") else r
 
 
 async def _stream_openai(client: httpx.AsyncClient, url: str, headers: dict,
@@ -382,6 +399,7 @@ async def _stream_openai(client: httpx.AsyncClient, url: str, headers: dict,
 
     pending: list[dict] = []
     wrote = thought = False
+    finish = ""
     async with client.stream("POST", url, headers=headers, json=payload) as resp:
         if resp.status_code != 200:
             body = await resp.aread()
@@ -400,7 +418,10 @@ async def _stream_openai(client: httpx.AsyncClient, url: str, headers: dict,
 
             _raise_stream_error(data)
             usage_log.report_openai_usage(data)
-            delta = (data.get("choices") or [{}])[0].get("delta", {})
+            choice = (data.get("choices") or [{}])[0]
+            if choice.get("finish_reason"):
+                finish = choice["finish_reason"]
+            delta = choice.get("delta", {})
 
             text = delta.get("content")
             if text:
@@ -431,6 +452,7 @@ async def _stream_openai(client: httpx.AsyncClient, url: str, headers: dict,
     for slot in pending:
         yield {"type": "tool_call", "id": slot["id"], "name": slot["name"],
                "arguments": slot["args"] or "{}"}
+    yield {"type": "stop", "reason": _stop_reason(finish)}
 
 
 def _openai_history(messages: list[dict]) -> list[dict]:

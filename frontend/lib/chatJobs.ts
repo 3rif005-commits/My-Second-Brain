@@ -28,7 +28,7 @@ export interface JobResult {
   kind?: "units";
   found?: { exercises: number; questions: number };
   /** A second map on a note that had a plan: what it added and kept (no second page). */
-  extended?: { added: number; kept: number };
+  extended?: { added: number; kept: number; keys?: string[] };
   /** Where the new parts go: before this part's heading (the revision sheet). */
   before?: string;
   solve?: { calls: number; usd: number | null };

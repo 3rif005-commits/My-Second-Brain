@@ -36,6 +36,7 @@ import { offerDraft, stageDraft, undoDraft, type NoteDraft } from "@/lib/noteDra
 import { SOLVE_EVENT, UNIT_RUN_EVENT, UNIT_RUN_STATE, type UnitRunDetail, type UnitRunState } from "@/lib/units";
 import { noteOpsFor, NOTE_OP_EVENT, type NoteOp, type NoteOpStateDetail } from "@/lib/noteOps";
 import { NoteOpsReview } from "./NoteOpsReview";
+import { turnReceipt, withReceipts } from "@/lib/turnReceipt";
 import type { SkillDraftProposal } from "@/lib/skills";
 
 const ACCEPTED_EXT = ACCEPTED_WORKSPACE_FILES.split(",");
@@ -335,7 +336,8 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
         (m: any, i: number) => m.role === "user"
           ? { kind: "user" as const, id: `h-${i}`, content: m.content }
           : { kind: "assistant" as const, id: `h-${i}`, content: m.content,
-              route: m.route as RouteInfo | undefined, private: m.private === true }
+              route: m.route as RouteInfo | undefined, private: m.private === true,
+              ...(Array.isArray(m.actions) ? { actions: m.actions } : {}) }
       );
       setItems(loaded);
     })();
@@ -439,13 +441,15 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
       const last = convo[convo.length - 1];
       if (last?.kind === "user") list = list.filter((i) => i.id !== last.id);
     }
-    return [
+    // What each past reply really did rides on the user message after it.
+    return withReceipts([
       ...list.flatMap((i) => i.kind === "user" ? [{ role: "user", content: i.content }]
         : i.kind === "assistant" && i.content
-          ? [{ role: "assistant", content: i.content, ...(i.private ? { private: true } : {}) }]
+          ? [{ role: "assistant", content: i.content, receipt: turnReceipt(i),
+               ...(i.private ? { private: true } : {}) }]
           : []),
       { role: "user", content: query },
-    ];
+    ]);
   }
 
   /** One agent turn. `where` scopes it to a note's sources (surface
@@ -523,6 +527,16 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
           } else if (ev.type === "text") {
             patchItem(assistantId, (it) => it.kind === "assistant"
               ? { ...it, content: it.content + (ev.content as string) } : it);
+          } else if (ev.type === "retract") {
+            // The engine took this part back: it claimed a change nothing made, or was
+            // cut off (docs/WORKSHEET_CHAT_DIAGNOSIS.md). The model is answering again.
+            const n = Number(ev.chars) || 0;
+            patchItem(assistantId, (it) => it.kind === "assistant" && n
+              ? { ...it, content: it.content.slice(0, Math.max(0, it.content.length - n)) } : it);
+          } else if (ev.type === "turn_actions") {
+            patchItem(assistantId, (it) => it.kind === "assistant" ? { ...it,
+              actions: (ev.actions as { id: string; what: string }[] | undefined) ?? [],
+              unbackedClaim: ev.unbacked_claim === true } : it);
           } else if (ev.type === "context" && Array.isArray(ev.notes) && ev.notes.length) {
             // One link per note, at the block that matched first.
             const seen = new Set<string>();
@@ -1063,6 +1077,13 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
               />
             )}
             renderAnswerActions={(it) => {
+              // Says it changed the note; nothing was changed (live 2026-11-29: found
+              // only by looking at the note, five times).
+              const unbacked = it.unbackedClaim && !it.streaming ? (
+                <p className="mt-1.5 text-[11.5px] text-amber-700 dark:text-amber-300" data-testid="unbacked-claim">
+                  ⚠ This reply says it changed the note, but no change was made. Ask again, or for a smaller step.
+                </p>) : null;
+              if (unbacked) return unbacked;
               if (it.noteOps?.length || it.unitRuns?.length) return (
                 <>
                   {it.unitRuns?.map((r) => (

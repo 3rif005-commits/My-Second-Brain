@@ -588,7 +588,8 @@ def test_a_second_map_adds_only_the_missing_exercises_before_the_sheet(monkeypat
     monkeypatch.setattr(units, "save_plan", lambda *a: (_ for _ in ()).throw(AssertionError("replaced the plan")))
     out = units.map_result("n", "u")
     assert [r["key"] for r in inserted] == ["2"]                  # only the missing exercise
-    assert out["extended"] == {"added": 1, "kept": 1} and out["before"] == "revision"
+    # kept = the exercises the plan already had; keys = the parts the chat solves next
+    assert out["extended"] == {"added": 1, "kept": 1, "keys": ["2"]} and out["before"] == "revision"
     assert 'data-unit="2"' in out["html"] and 'data-unit="1"' not in out["html"]
     assert "<h1" not in out["html"] and "Revision sheet" not in out["html"]
 

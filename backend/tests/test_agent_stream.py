@@ -309,7 +309,7 @@ async def test_a_block_author_turn_asks_qwen3_not_to_think(monkeypatch):
     monkeypatch.setattr(agent_stream.httpx, "AsyncClient", lambda **kw: client)
     events = [e async for e in stream_agent(_qwen(), [{"role": "user", "content": "fix it"}],
                                             None, 2048)]
-    assert events == [{"type": "text", "content": "flowchart LR"}]
+    assert events == [{"type": "text", "content": "flowchart LR"}, {"type": "stop", "reason": ""}]
     assert client.payload["chat_template_kwargs"] == {"enable_thinking": False}
 
 
@@ -367,3 +367,16 @@ def test_a_dropped_connection_fails_fast_and_is_tried_again(monkeypatch):
         return [e async for e in stream_agent(_qwen(), [{"role": "user", "content": "q"}], None, 100)]
     asyncio.run(run())
     assert seen["timeout"].connect == 15 and seen["transport"] is not None
+
+
+@pytest.mark.asyncio
+async def test_a_round_cut_off_at_its_length_limit_says_so(monkeypatch):
+    # Live 2026-11-29: a cut-off round looked exactly like a finished one.
+    chunks = [f"data: {json.dumps({'choices': [{'delta': {'content': 'Let me delete'}}]})}",
+              f"data: {json.dumps({'choices': [{'delta': {}, 'finish_reason': 'length'}]})}",
+              "data: [DONE]"]
+    client = _Client(_Resp(chunks))
+    monkeypatch.setattr(agent_stream.httpx, "AsyncClient", lambda **kw: client)
+    events = [e async for e in stream_agent(_qwen(), [{"role": "user", "content": "go"}],
+                                            [{"name": "note.delete"}], 2048)]
+    assert events[-1] == {"type": "stop", "reason": "length"}

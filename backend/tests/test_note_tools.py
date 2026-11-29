@@ -162,9 +162,9 @@ async def test_a_call_repeated_with_the_same_arguments_is_not_run_again():
         say("Removed Exercise 2.")])
     real = note_tools.execute
 
-    def counting(tool, args, turn):
+    def counting(tool, args, turn, *rest):
         runs.append(tool)
-        return real(tool, args, turn)
+        return real(tool, args, turn, *rest)
     with patch.object(note_tools, "execute", counting):
         events = await _collect(stream, workspace_note="note-1", note_turn=TURN)
     assert runs == ["note.delete"]                                   # one op, not two

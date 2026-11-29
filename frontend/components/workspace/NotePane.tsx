@@ -434,7 +434,17 @@ export function NotePane({
       const say = (state: UnitRunState["state"], error?: string) =>
         window.dispatchEvent(new CustomEvent<UnitRunState>(UNIT_RUN_STATE, { detail: { id: d.id, state, error } }));
       say("writing");
-      unitsRef.current.redo(d.key, d.note)
+      // A part the job added this same turn: its skeleton may still be landing in the
+      // note (the card puts it in as the chat goes on). Wait for it, briefly.
+      const ready = async () => {
+        for (let i = 0; i < 40; i++) {
+          const u = unitsRef.current.units.find((x) => x.key === d.key);
+          if (u?.block_id && editorRef.current?.getBlock(u.block_id)) return;
+          if (i % 4 === 3) await unitsRef.current.refresh().catch(() => {});
+          await new Promise((r) => setTimeout(r, 500));
+        }
+      };
+      ready().then(() => unitsRef.current.redo(d.key, d.note))
         .then(() => say("done"))
         .catch((err) => say("failed", err instanceof Error ? err.message : "It could not be written."));
     };

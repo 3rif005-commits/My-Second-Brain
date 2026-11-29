@@ -252,7 +252,7 @@ function UnitsBody({ job, busy, onSolve, onRetry, onApply, onUndo }: {
       {r.extended ? (
         <p className="text-[12px] text-gray-600 dark:text-gray-300">
           {r.extended.added
-            ? <>Added <b>{r.extended.added}</b> {r.extended.added === 1 ? "exercise" : "exercises"} to the note&apos;s plan, before the revision sheet; the {r.extended.kept} already there kept their answers. Now <b>{f.exercises}</b> exercises, <b>{f.questions}</b> questions.</>
+            ? <>Added <b>{r.extended.added}</b> {r.extended.added === 1 ? "exercise" : "exercises"} to the note&apos;s plan, before the revision sheet; {r.extended.kept ? <>the {r.extended.kept} already there keep their answers.</> : null} Now <b>{f.exercises}</b> exercises, <b>{f.questions}</b> questions.</>
             : <>Every exercise was already in the note&apos;s plan — nothing added. <b>Solve the rest</b> at the top of the note writes what is left.</>}
         </p>
       ) : (

@@ -20,6 +20,7 @@ export interface NoteOp {
   action: "insert" | "replace" | "delete";
   after?: string;                   // insert: a block id, "start" or "end"
   target?: string;                  // replace / delete
+  through?: string;                 // delete: the last block of a run from target, same level
   html?: string;
   summary: string;
 }
@@ -95,7 +96,20 @@ export interface Applied {
   landed: string[];
   /** What it replaced or deleted, and where it sat. */
   old?: AnyBlock;
+  /** A run deleted at once (`through`): its blocks, in order. */
+  olds?: AnyBlock[];
   anchor?: { id: string; where: "after" | "before" } | null;
+}
+
+/** The sibling list holding `id`, and its place there. */
+function siblingsOf(doc: AnyBlock[], id: string): { list: AnyBlock[]; at: number } | null {
+  const i = doc.findIndex((b) => b.id === id);
+  if (i >= 0) return { list: doc, at: i };
+  for (const b of doc) {
+    const r = siblingsOf(b.children ?? [], id);
+    if (r) return r;
+  }
+  return null;
 }
 
 /** The block before (or after) `id` among its siblings — where a deleted block goes back. */
@@ -136,6 +150,16 @@ export async function applyOp(t: OpTarget, op: NoteOp): Promise<Applied> {
     return { op, landed: ids(landed), old };
   }
   const anchor = anchorOf(t.getDocument(), target.id);
+  if (op.through && op.through !== target.id) {
+    // A run (live 2026-11-29: 49 blocks of a failed attempt, one call and one Keep/Undo each).
+    const here = siblingsOf(t.getDocument(), target.id);
+    const end = here ? here.list.findIndex((b) => b.id === op.through) : -1;
+    if (!here || end < here.at) throw new Error("The end of that run is no longer beside its start.");
+    const run = here.list.slice(here.at, end + 1);
+    const olds = run.map((b) => structuredClone(b));
+    t.removeBlockIds(run.map((b) => b.id));
+    return { op, landed: [], old, olds, anchor };
+  }
   t.removeBlockIds([target.id]);
   return { op, landed: [], old, anchor };
 }
@@ -154,10 +178,11 @@ export function undoOp(t: OpTarget, a: Applied): void {
     return;
   }
   if (a.op.action === "delete" && a.old) {
-    if (a.anchor && t.getBlock(a.anchor.id)) t.insertBlocksAt(a.anchor.id, [a.old], a.anchor.where);
+    const back = a.olds?.length ? a.olds : [a.old];
+    if (a.anchor && t.getBlock(a.anchor.id)) t.insertBlocksAt(a.anchor.id, back, a.anchor.where);
     else {
       const doc = t.getDocument();
-      if (doc.length) t.insertBlocksAt(doc[doc.length - 1].id, [a.old], "after");
+      if (doc.length) t.insertBlocksAt(doc[doc.length - 1].id, back, "after");
       else throw new Error("There is nowhere to put it back.");
     }
   }

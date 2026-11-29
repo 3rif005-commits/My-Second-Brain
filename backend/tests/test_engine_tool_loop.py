@@ -134,7 +134,9 @@ async def test_invalid_json_arguments_teach_the_model_the_right_shape():
         say("retrying"),
     ])
     events = await _collect(client, messages=[])
-    assert events[0]["type"] == "tool_denied"
+    # The chip first, then its refusal: a refusal with no call before it showed
+    # nothing in the chat (live 2026-11-29).
+    assert [e["type"] for e in events[:2]] == ["tool_call", "tool_denied"]
     reply = next(m for m in client.requests[1] if m["role"] == "tool")
     assert "JSON" in reply["content"]
 

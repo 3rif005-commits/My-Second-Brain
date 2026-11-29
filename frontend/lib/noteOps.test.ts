@@ -101,6 +101,17 @@ describe("a change, applied and undone", () => {
     expect(editor.document[2].content.type).toBe("tableContent");
   });
 
+  it("a run of blocks goes in one delete, and one Undo puts the whole run back", async () => {
+    // Live 2026-11-29: 49 blocks of a failed attempt took one call (and one Keep/Undo) each.
+    const [, peak, table] = editor.document;
+    const a = await applyOp(t, op({ action: "delete", target: peak.id, through: table.id }));
+    expect(blocks().map(text)).toEqual(["Exercise 1", "Exercise 2"]);
+    undoOp(t, a);
+    expect(text(editor.document[1])).toBe("Peak 42.05 °C at 88 s.");
+    expect(editor.document[2].content.type).toBe("tableContent");
+    expect(text(editor.document[3])).toBe("Exercise 2");
+  });
+
   it("start and end are places too", async () => {
     await applyOp(t, op({ after: "start", html: "<p>First</p>" }));
     await applyOp(t, op({ id: "c2", after: "end", html: "<p>Last</p>" }));

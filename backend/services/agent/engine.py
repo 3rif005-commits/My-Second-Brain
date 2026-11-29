@@ -56,12 +56,97 @@ MAX_TOOL_CALLS_PER_TURN = 10
 MAX_TOOL_ROUNDS = 8
 # Provisional; E5 measures it. Claude Code's equivalent cap is ~25k tokens.
 TOOL_RESULT_CHAR_CAP = 8_000
+#: A round cut off at its length limit is retried once with this much room.
+CUT_RETRY_MAX_TOKENS = 16_384
 #: What the model is told when a call is held for the user's Confirm click.
 APPROVAL_PENDING_REPLY = (
     "NOT DONE. This action was NOT performed and nothing has changed. It is "
     "held until the user clicks Confirm. Do not call it again. Tell the user "
     "what you will do once they confirm, and that it has not happened yet. "
     "Never say it is done.")
+
+
+# ── saying vs doing (docs/WORKSHEET_CHAT_DIAGNOSIS.md §2.1) ─────────────────
+#
+# Live 2026-11-29 (Qwen3.8-27B, 21 turns): "Done! I've inserted a live plot",
+# "I've replaced the heading", "Let me delete them now" ×3 — with no tool call
+# behind any of them. A turn ended on the first reply without a call, so nothing
+# compared the words with the work. Now a reply that claims or announces a
+# change, in a turn that changed nothing, goes back to the model once.
+
+#: Tools that only read: calling one changes nothing the student can see.
+READ_ONLY_TOOLS = frozenset({
+    "brain.search_brain", "brain.get_note", "brain.list_notes", "brain.get_backlinks",
+    "brain.list_databases", "brain.get_database_schema", "brain.query_database",
+    "skill.load", "workspace.list_sources", "workspace.search_source",
+    "workspace.find_elements", "workspace.look_at", "web.search_web",
+})
+
+_DONE_VERBS = (r"inserted|added|removed|deleted|replaced|drawn|drew|written|wrote|created|"
+               r"updated|put|placed|moved|cleared|solved|ran|started|fixed|rewritten|plotted|"
+               r"extracted|generated|made")
+_DO_VERBS = (r"insert|add|remove|delete|replace|draw|write|create|update|put|place|move|"
+             r"clear|solve|run|start|fix|rewrite|plot|extract|generate|continue|proceed")
+_DOING_VERBS = (r"inserting|adding|removing|deleting|replacing|drawing|writing|creating|"
+                r"updating|putting|placing|moving|clearing|solving|running|starting|fixing|"
+                r"rewriting|plotting|extracting|generating")
+_ADV = r"(?:(?:now|just|also|first|then|go ahead and|carefully|properly|directly)\s+)*"
+#: A reply that says a change was made, or is being made, right now.
+CLAIM = re.compile(
+    r"\b(?:"
+    rf"i(?:'ve|’ve| have)\s+{_ADV}(?:{_DONE_VERBS})"
+    rf"|(?:let me|i(?:'ll|’ll| will)|i am going to|i(?:'m|’m) going to)\s+{_ADV}(?:{_DO_VERBS})\b"
+    rf"|i(?:'m|’m| am)\s+{_ADV}(?:{_DOING_VERBS})"
+    rf"|(?:has|have) (?:now )?been (?:{_DONE_VERBS})"
+    r"|is being (?:written|added|inserted|solved)"
+    r"|j'ai (?:ajouté|inséré|supprimé|remplacé|écrit|dessiné|résolu)"
+    r"|je vais (?:ajouter|insérer|supprimer|remplacer|écrire|dessiner|résoudre)"
+    r")|^\s*done\b",
+    re.I | re.M)
+
+SAY_DO_NUDGE = (
+    "[The app, not the student:] Your reply says something was changed or is being changed, "
+    "but no tool call in this turn changed anything — so nothing has changed, and the reply "
+    "has been taken back. If the student asked for that change, make it now with the tool. "
+    "If you cannot, say plainly that it was NOT done, and why. If you are only answering in "
+    "the chat, or offering, answer again without saying that anything was done.")
+CUT_NUDGE = (
+    "[The app, not the student:] Your last reply was cut off at its length limit before it "
+    "finished, so nothing in it was carried out and it has been taken back. Do it again "
+    "briefly: little thinking, no preamble; make the tool call first. A long page or many "
+    "blocks: one smaller call at a time.")
+
+
+def claims_action(text: str) -> bool:
+    return bool(CLAIM.search(text or ""))
+
+
+class TurnRecord:
+    """What a turn really did, for the receipt the student sees and the history
+    the next turn replays (docs/WORKSHEET_CHAT_DIAGNOSIS.md, fix 3)."""
+
+    def __init__(self) -> None:
+        self.actions: list[dict] = []
+        self.changed = False
+        self.final_text = ""
+
+    def did(self, call_id: str, tool: str, what: str, *, change: bool = True) -> None:
+        self.actions.append({"id": call_id, "tool": tool, "what": what})
+        self.changed = self.changed or change
+
+    def event(self) -> dict:
+        return {"type": "turn_actions", "actions": self.actions, "changed": self.changed,
+                "unbacked_claim": (not self.changed) and claims_action(self.final_text)}
+
+
+def _outcome(content: str) -> str:
+    """A tool reply's status for the log: our own refusal text, or "ok" — never
+    the result itself, which can be the student's note."""
+    for head in ("Denied", "Not done", "Not run", "Not offered", "Not saved", "Error",
+                 "Already done", "NOT DONE", "The job could not run", "No skill"):
+        if content.startswith(head):
+            return content[:90].replace("\n", " ")
+    return "ok"
 
 
 BASE_PERSONA = """You are the Second Brain assistant. You help the user think
@@ -208,6 +293,34 @@ def workspace_job_tool(jobs: list[dict]) -> dict:
             "required": ["name"],
         },
     }
+
+
+def units_job_reply(result: dict, *, can_solve: bool) -> str:
+    """What the model is told after the solve-worksheet job: what is in the note
+    now and the next step — in the names the student actually sees. "Solve the
+    rest writes the new ones" named a button that wasn't on the card (live
+    2026-11-29), and the student was sent looking for it."""
+    f = result.get("found") or {}
+    x = result.get("extended")
+    if x is not None and x.get("added"):
+        keys = [str(k) for k in (x.get("keys") or [])]
+        parts = ", ".join(f'"{k}"' for k in keys) or "its key"
+        if can_solve:
+            return (f"Added to the note's plan: {x['added']} exercise(s), part {parts}. Its "
+                    "questions are being put in the note, before the revision sheet. To write "
+                    f"the answers now, call worksheet.solve with part {parts} — never write the "
+                    "exercise yourself with note.insert, and don't ask the student to click "
+                    "anything.")
+        return (f"Added to the note's plan: {x['added']} exercise(s). Its questions are being put "
+                "in the note. The student writes the answers with Solve the rest at the top of "
+                "the note.")
+    if x is not None:
+        return ("Every exercise the sheet has is already in the note's plan; nothing was added. "
+                "To write or redo one, call worksheet.solve with its part key.")
+    return (f"The worksheet's list is now in the note ({f.get('exercises', 0)} exercises, "
+            f"{f.get('questions', 0)} questions), each question tinted in the sheet. The student "
+            "checks the list, then clicks Solve all on the card (or at the top of the note). "
+            "Don't solve it yourself; say this in one or two sentences.")
 
 
 def _turn_context(skill_bodies: list[str], knowledge_xml: str,
@@ -583,7 +696,8 @@ async def _routed_turn(request: AgentRequest, user_id: str,
         workspace_sources if workspace_note else None,
         today=datetime.now(timezone.utc).strftime("%A %d %B %Y (UTC)"),
         open_note=note_tools.render_outline(note_turn) if note_turn is not None else None,
-        worksheet_plan=note_tools.render_plan(worksheet_turn) if worksheet_turn is not None else None)
+        worksheet_plan=(note_tools.render_plan(worksheet_turn, set(note_turn.ids()))
+                        if worksheet_turn is not None and note_turn is not None else None))
     jobs: list[dict] = []
     if workspace_note:
         try:
@@ -645,6 +759,7 @@ async def _routed_turn(request: AgentRequest, user_id: str,
 
     # 4. Drive the streaming loop
     tool_calls_made = 0
+    record = TurnRecord()
     with usage_log.annotate(surface=request.surface, job="agent",
                             trigger="user", user_id=user_id,
                             note_id=request.current_note_id), \
@@ -670,9 +785,14 @@ async def _routed_turn(request: AgentRequest, user_id: str,
             source_turn=source_turn,
             note_turn=note_turn,
             worksheet_turn=worksheet_turn,
+            record=record,
+            tag=message_id[:8],
         ):
             yield ev
 
+    # What the turn really did: the receipt under the reply, and what the next
+    # turn's history says this reply did (never just what it said).
+    yield _ev(record.event())
     if workspace_note:
         yield _ev({"type": "citations", "citations": citations})
 
@@ -940,6 +1060,8 @@ async def _stream_loop(
     source_turn: "source_tools.SourceTurn | None" = None,
     note_turn: "note_tools.NoteTurn | None" = None,
     worksheet_turn: "note_tools.WorksheetTurn | None" = None,
+    record: TurnRecord | None = None,
+    tag: str = "",
 ) -> AsyncIterator[dict[str, Any]]:
     """The agent loop: stream a model turn, run whatever tools it asked for,
     feed the results back, and go round again until it answers in text.
@@ -957,8 +1079,17 @@ async def _stream_loop(
     Two budgets bound the loop: MAX_TOOL_CALLS_PER_TURN for work done, and
     MAX_TOOL_ROUNDS for round trips. Both end the turn with an error event
     rather than silently truncating.
+
+    A round without a tool call ends the turn — unless it was cut off at its
+    length limit (retried once, with more room), or it claims a change in a
+    turn that changed nothing (sent back once). Either way its text is taken
+    back from the chat (`retract`) before the model tries again.
     """
     approvals = approvals or set()
+    record = record if record is not None else TurnRecord()
+    tag = tag or uuid.uuid4().hex[:8]
+    nudged = retried_cut = False
+    may_change = any(t.get("name") not in READ_ONLY_TOOLS for t in tool_schemas)
 
     # A call repeated with the same arguments is answered from the first one, not
     # run again (live 2026-11-28: look_at on the same figure three times running,
@@ -967,6 +1098,7 @@ async def _stream_loop(
     for round_index in range(MAX_TOOL_ROUNDS):
         pending_tool_calls: list[dict[str, Any]] = []
         assistant_text: list[str] = []
+        stop_reason = ""
 
         # One run row per round — a turn that took four tool rounds cost four
         # model calls, and the log should be able to say so.
@@ -984,7 +1116,20 @@ async def _stream_loop(
                         pending_tool_calls.append({
                             "id": ev["id"], "name": ev["name"],
                             "args_buf": ev["arguments"]})
+                    elif ev["type"] == "stop":
+                        stop_reason = ev.get("reason") or ""
             except Exception as e:                      # noqa: BLE001
+                from services.ai.thinking import ThoughtOnly
+                if isinstance(e, ThoughtOnly) and not retried_cut and not assistant_text \
+                        and not pending_tool_calls:
+                    # It thought until the budget ran out: once more, with room.
+                    retried_cut = True
+                    max_tokens = max(max_tokens, CUT_RETRY_MAX_TOKENS)
+                    logger.info("chat %s round %d: %s thought only; retried with %d tokens",
+                                tag, round_index + 1, provider.model, max_tokens)
+                    continue
+                logger.info("chat %s round %d: %s failed: %s", tag, round_index + 1,
+                            provider.model, str(e)[:200])
                 yield _ev({"type": "error", "content": str(e)[:400]})
                 return
 
@@ -994,8 +1139,45 @@ async def _stream_loop(
                         _history_chars(messages_payload, tool_schemas)),
                     usage_log.tokens_from_chars(len("".join(assistant_text))))
 
+        text = "".join(assistant_text)
+        cut = stop_reason == "length"
+        logger.info("chat %s round %d: %s stop=%s text=%d calls=%s", tag, round_index + 1,
+                    provider.model, stop_reason or "-", len(text),
+                    ",".join(s["name"] for s in pending_tool_calls) or "-")
+
         if not pending_tool_calls:
+            if cut and not retried_cut and round_index + 1 < MAX_TOOL_ROUNDS:
+                # Cut off mid-answer (live 2026-11-29: "Let me delete them now." and
+                # then nothing): its text is a fragment and its call never came.
+                retried_cut = True
+                max_tokens = max(max_tokens, CUT_RETRY_MAX_TOKENS)
+                if text:
+                    yield _ev({"type": "retract", "chars": len(text)})
+                messages_payload.append({"role": "assistant", "content": text or "…"})
+                messages_payload.append({"role": "user", "content": CUT_NUDGE})
+                continue
+            if (may_change and not record.changed and not nudged and claims_action(text)
+                    and round_index + 1 < MAX_TOOL_ROUNDS):
+                # Says it acted; did nothing. Take the words back, ask again once.
+                nudged = True
+                logger.info("chat %s round %d: claimed a change with none made; sent back",
+                            tag, round_index + 1)
+                yield _ev({"type": "retract", "chars": len(text)})
+                messages_payload.append({"role": "assistant", "content": text})
+                messages_payload.append({"role": "user", "content": SAY_DO_NUDGE})
+                continue
+            if cut:
+                yield _ev({"type": "error", "content": "The answer was cut off at the "
+                           "model's length limit; nothing more was done. Ask again, or ask "
+                           "for a smaller step."})
+            record.final_text = text
             return                      # the model answered; the turn is done
+
+        if cut and not retried_cut:
+            # A call cut off half-written comes back as broken JSON: the retry
+            # gets the room it lacked.
+            retried_cut = True
+            max_tokens = max(max_tokens, CUT_RETRY_MAX_TOKENS)
 
         tool_messages: list[dict] = []
 
@@ -1008,20 +1190,36 @@ async def _stream_loop(
             tool = slot["name"]
 
             if tool_calls_made >= MAX_TOOL_CALLS_PER_TURN:
-                _answer(slot, "Not run: this turn's tool budget is spent. "
-                              "Answer with what you already have.")
+                # Live 2026-11-29: told only "answer with what you have", the model wrote
+                # "Let me continue removing the rest" — and the turn was over.
+                _answer(slot, f"Not run: this message's limit of {MAX_TOOL_CALLS_PER_TURN} tool "
+                              "calls is reached, and nothing more can be done in it. Tell the "
+                              "student exactly what was done, what is left, and that they can "
+                              "say \"continue\" for the rest. Don't say you are continuing.")
                 yield _ev({"type": "error",
                            "content": "tool call budget exhausted"})
                 continue
 
             try:
                 args = json.loads(slot["args_buf"] or "{}")
+                if not isinstance(args, dict):
+                    raise json.JSONDecodeError("not an object", slot["args_buf"] or "", 0)
             except json.JSONDecodeError:
-                reason = ("Arguments were not valid JSON. Send the arguments "
-                          "again as a single JSON object.")
-                _answer(slot, f"Error: {reason}")
+                if cut:
+                    reason = ("Not run: your reply was cut off at its length limit while "
+                              "writing this call, so its arguments are incomplete. Send it "
+                              "again, shorter — less thinking, no preamble; split a long page "
+                              "or many blocks into smaller calls.")
+                else:
+                    reason = ("Error: Arguments were not valid JSON. Send the arguments "
+                              "again as a single JSON object.")
+                _answer(slot, reason)
+                # The chip first: a refusal with no call before it showed nothing at
+                # all, so a turn of broken calls looked like a turn of no calls.
+                yield _ev({"type": "tool_call", "id": slot["id"], "tool": tool, "args": {}})
                 yield _ev({"type": "tool_denied", "id": slot["id"], "tool": tool,
-                           "reason": "invalid JSON arguments"})
+                           "reason": ("cut off before its arguments were complete" if cut
+                                      else "invalid JSON arguments")})
                 continue
 
             yield _ev({"type": "tool_call", "id": slot["id"],
@@ -1060,6 +1258,7 @@ async def _stream_loop(
                     # rest of the turn — a worse trade than it sounds.
                     _answer(slot, with_style(skill.name, skill.body))
                     tool_calls_made += 1
+                    record.did(slot["id"], tool, f"read the {skill.name} instructions", change=False)
                     if not skill.trusted:
                         # Its text is now in the model's context: the rest
                         # of the turn is untrusted (permissions.py).
@@ -1084,6 +1283,7 @@ async def _stream_loop(
                                "reason": str(e)})
                     continue
                 tool_calls_made += 1
+                record.did(slot["id"], tool, f"offered the skill {draft['name']} (saved only if the student clicks Save)")
                 _answer(slot, "Shown to the user as a card with Save and Dismiss. Nothing is "
                               "saved unless they click Save. Do not repeat the text; say in "
                               "one sentence what the skill is for.")
@@ -1112,9 +1312,22 @@ async def _stream_loop(
                     yield _ev({"type": "job_error", "content": str(e)[:400]})
                     continue
                 from services.workspace.chat import summarize_result
-                _answer(slot, f"Done — shown to the user as a card ({summarize_result(result)}). "
-                              "Do not repeat its content; say in one sentence that it is "
-                              "ready to insert into the note.")
+                if result.get("kind") == "units":
+                    # The plan changed under this turn: worksheet.solve must see the
+                    # exercises it just gained (live 2026-11-29: "not in the plan",
+                    # so the model told the student to click a button that wasn't there).
+                    if worksheet_turn is not None:
+                        try:
+                            from services.workspace import units as _units
+                            worksheet_turn.rows = _units.load_rows(workspace_note, user_id)
+                        except Exception:              # noqa: BLE001
+                            pass
+                    _answer(slot, units_job_reply(result, can_solve=worksheet_turn is not None))
+                else:
+                    _answer(slot, f"Done — shown to the user as a card ({summarize_result(result)}). "
+                                  "Do not repeat its content; say in one sentence that it is "
+                                  "ready to insert into the note.")
+                record.did(slot["id"], tool, f"ran {result.get('title') or name}: {summarize_result(result)}")
                 yield _ev({"type": "result", **result})
                 continue
 
@@ -1132,7 +1345,9 @@ async def _stream_loop(
             # Permission check — note-targeted tools need note_meta
             note_meta: dict[str, Any] | None = None
             target_id = args.get("id") or args.get("note_id")
-            if target_id and tool != "brain.search_brain":
+            # A note tool's `id` is a block of the open note, not a note: looking it
+            # up as one was a wasted database call per change.
+            if target_id and tool != "brain.search_brain" and tool not in note_tools.NAMES:
                 try:
                     note_meta = get_note_meta(target_id, user_id)
                 except Exception:
@@ -1154,6 +1369,7 @@ async def _stream_loop(
                                "reason": str(e)[:300]})
                     continue
                 tool_calls_made += 1
+                record.did(slot["id"], tool, f"{run['summary']} (the note is writing it)")
                 _answer(slot, json.dumps(told))
                 yield _ev({"type": "tool_result", "id": slot["id"],
                            "summary": run["summary"], "data": told})
@@ -1192,6 +1408,8 @@ async def _stream_loop(
                 # Claude: 3 runs in 4 told the user a held delete was done.
                 # The reply has to say, in so many words, that nothing happened.
                 _answer(slot, APPROVAL_PENDING_REPLY)
+                record.did(slot["id"], tool, f"{tool} — held for the student's Confirm; not done",
+                           change=False)
                 yield _ev({"type": "tool_denied", "id": slot["id"], "tool": tool,
                            "reason": decision.reason, "requires_approval": True,
                            "approval_key": decision.key})
@@ -1252,7 +1470,8 @@ async def _stream_loop(
                 try:
                     if tool in note_tools.NAMES:
                         # No database write: the browser applies it as a proposal.
-                        result, note_op = note_tools.execute(tool, args, note_turn)
+                        result, note_op = note_tools.execute(tool, args, note_turn,
+                                                             worksheet_turn)
                     elif tool in source_tools.NAMES:
                         import asyncio
                         result = await asyncio.to_thread(
@@ -1291,6 +1510,11 @@ async def _stream_loop(
 
             tool_calls_made += 1
             summary = _summarize_result(tool, result)
+            own = not tool.startswith("mcp.")          # note_op / insert exist only then
+            if own and note_op:
+                record.did(slot["id"], tool, note_op["summary"])
+            elif tool not in READ_ONLY_TOOLS or (own and insert):
+                record.did(slot["id"], tool, summary)
             if tool.startswith("mcp.") and mcp_flags:
                 # Told, not acted on: the permission gate already treats the
                 # rest of this turn as untrusted.
@@ -1303,6 +1527,9 @@ async def _stream_loop(
                 yield _ev({"type": "source_insert", **insert})
             if not tool.startswith("mcp.") and note_op:
                 yield _ev({"type": "note_op", "id": slot["id"], **note_op})
+
+        for m in tool_messages:
+            logger.info("chat %s tool %s: %s", tag, m["name"], _outcome(str(m["content"])))
 
         # Hand the round back to the model: its own tool_calls, then the
         # replies. Kept in the OpenAI shape whatever the provider is —
