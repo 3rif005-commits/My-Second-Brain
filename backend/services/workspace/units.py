@@ -124,7 +124,53 @@ def _json_object(raw: str) -> dict:
     m = re.search(r"\{.*\}", raw or "", re.S)
     if not m:
         raise ValueError("The plan was not JSON.")
-    return json.loads(m.group(0))
+    return json.loads(latex_safe_json(m.group(0)))
+
+
+_HEX4 = re.compile(r"[0-9a-fA-F]{4}")
+_WORD = re.compile(r"[A-Za-z]*")
+# LaTeX commands that begin with a letter JSON also uses as an escape (b f n r t):
+# only these, as whole words, are read as LaTeX — "\nb) Find…" stays a newline.
+_LATEX_BFNRT = {
+    "beta", "bar", "bf", "binom", "boxed", "begin", "big", "Big", "bigg", "bullet", "bot",
+    "backslash", "bmod", "bmatrix", "frac", "forall", "flat", "frown", "nu", "nabla", "neq",
+    "ne", "neg", "ni", "not", "newline", "nmid", "nparallel", "rho", "right", "rightarrow",
+    "Rightarrow", "rangle", "rceil", "rfloor", "rm", "rbrace", "theta", "tau", "times", "text",
+    "textbf", "textit", "textrm", "tan", "tanh", "top", "to", "tilde", "tfrac", "triangle",
+    "therefore", "tiny", "tt", "tag", "vartheta", "boldsymbol", "breve", "biggl", "biggr",
+    "bigl", "bigr", "Bigl", "Bigr", "rVert", "rvert", "nolimits", "notin", "nearrow",
+}
+
+
+def latex_safe_json(text: str) -> str:
+    r"""JSON a model wrote with LaTeX inside its strings, made parseable as meant.
+
+    Live 2026-11-28 (Qwen): "Invalid \\escape" — `\zeta`, `\omega`, `\sum` are not JSON
+    escapes, so the whole map failed, three runs in a row. Worse, `\frac`, `\theta`,
+    `\nu`, `\rho`, `\beta` ARE escapes (form feed, tab, newline…) and silently
+    corrupted the text. A backslash that starts a LaTeX command is a backslash;
+    real escapes (`\"`, `\\\\`, `\n` before a non-letter, `\u00e9`) are kept."""
+    out, i, n = [], 0, len(text)
+    while i < n:
+        c = text[i]
+        if c != "\\" or i + 1 >= n:
+            out.append(c)
+            i += 1
+            continue
+        nxt = text[i + 1]
+        if nxt in '"\\/':
+            out.append(text[i:i + 2])                       # \" \\ \/
+            i += 2
+        elif nxt == "u" and _HEX4.match(text, i + 2):
+            out.append(text[i:i + 6])                       # \u00e9
+            i += 6
+        elif nxt in "bfnrt" and _WORD.match(text, i + 1).group(0) not in _LATEX_BFNRT:
+            out.append(text[i:i + 2])                       # \n, \t … as escapes ("…\nb) Find")
+            i += 2
+        else:
+            out.append("\\\\")                              # LaTeX: a literal backslash
+            i += 1
+    return "".join(out)
 
 
 def squash(text: str) -> str:

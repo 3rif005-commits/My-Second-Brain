@@ -601,3 +601,20 @@ def test_start_over_replaces_the_plan(monkeypatch):
     monkeypatch.setattr(units, "estimate_solve", lambda r, p, u: {"usd": 0})
     out = units.map_result("n", "u", focus="start over please")
     assert "rows" in called and "before" not in out
+
+
+def test_a_map_with_latex_in_its_json_is_read_as_meant():
+    # Live 2026-11-28 (Qwen): "Invalid \escape" three runs in a row; and \frac, \theta,
+    # \nu are valid JSON escapes that silently became a form feed, a tab, a newline.
+    raw = r'{"q": "Use $\zeta$ and $\omega_n$, $\frac{1}{2}$, $\theta$, $\nu$, $\beta$, $\sum$"}'
+    assert json.loads(units.latex_safe_json(raw))["q"] == \
+        r"Use $\zeta$ and $\omega_n$, $\frac{1}{2}$, $\theta$, $\nu$, $\beta$, $\sum$"
+    ok = r'{"q": "line\nnext \"quoted\" café back\\slash \\zeta \t."}'
+    assert json.loads(units.latex_safe_json(ok)) == json.loads(ok)     # real escapes untouched
+    assert units._json_object("Here it is:\n" + raw + "\nDone.")["q"].startswith("Use $\\zeta$")
+
+
+def test_a_quote_over_several_lines_keeps_its_newlines():
+    raw = r'{"quote": "a) Find the frequency.\nb) Find the intensity.\nfinal: $\frac{P}{A}$"}'
+    assert json.loads(units.latex_safe_json(raw))["quote"] == \
+        "a) Find the frequency.\nb) Find the intensity.\nfinal: $\\frac{P}{A}$"
