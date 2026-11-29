@@ -17,6 +17,12 @@ Heuristics:
 - headings: span size ≥ 1.35 × page median font size
 - tables:   page.find_tables() (lines strategy) → markdown content + bbox
 - images:   page image xrefs → PNG bytes + bbox
+- vector figures: charts and diagrams DRAWN as lines (matplotlib, ReportLab,
+            TikZ, Office charts) → clustered drawings + their axis labels,
+            rendered to PNG. Before, only embedded pictures were figures: the
+            step-response graphs of a generated worksheet (~420 line segments
+            a page) never became elements, so neither the viewer nor the AI could
+            insert them (live 2026-11-29, docs/WORKSHEET_CHAT_DIAGNOSIS.md)
 - formulas: blocks dominated by math fonts (CMMI/CMSY/CMEX/*Math*/Symbol) or
             high math-symbol density → rendered PNG crop for vision OCR
 
@@ -166,6 +172,74 @@ def match_toc(entries: list[dict], text: str) -> dict | None:
     return None
 
 
+#: Path items (lines, curves, rectangles) a cluster needs to count as a figure:
+#: a frame, an underline or a fraction bar has a handful; a chart has hundreds.
+MIN_VECTOR_ITEMS = 20
+#: Smallest figure, in PDF points.
+MIN_VECTOR_W, MIN_VECTOR_H = 50, 40
+#: A cluster covering more of the page than this is a background or a border.
+MAX_VECTOR_PAGE_SHARE = 0.85
+#: How far around a drawing its labels (axis ticks, titles) are looked for.
+LABEL_MARGIN = 26
+#: A text line longer than this beside a chart is prose, not a label.
+MAX_LABEL_CHARS = 40
+#: Render resolution of a vector figure.
+VECTOR_DPI = 150
+
+
+def vector_figures(page, exclude: list | tuple = (), images: list | tuple = ()) -> list:
+    """Rects of the figures drawn as vector art on `page`, labels included.
+
+    Drawings inside a table (`exclude`) are its borders; a cluster mostly covered
+    by an embedded picture is that picture's frame."""
+    import fitz
+    page_area = abs(page.rect) or 1.0
+    drawings = []
+    for d in page.get_drawings():
+        r = fitz.Rect(d["rect"])
+        if any(r.intersects(t) for t in exclude):
+            continue
+        if abs(r) > MAX_VECTOR_PAGE_SHARE * page_area:
+            continue                                   # a page background
+        drawings.append(d)
+    if not drawings:
+        return []
+    try:
+        clusters = page.cluster_drawings(drawings=drawings)
+    except Exception:                                  # noqa: BLE001 (older PyMuPDF)
+        return []
+    lines = []
+    for blk in page.get_text("dict").get("blocks", []):
+        if blk.get("type") != 0:
+            continue
+        for ln in blk.get("lines", []):
+            text = "".join(sp.get("text", "") for sp in ln.get("spans", [])).strip()
+            if text and len(text) <= MAX_LABEL_CHARS:
+                lines.append(fitz.Rect(ln["bbox"]))
+    out = []
+    for c in clusters:
+        c = fitz.Rect(c)
+        items = sum(len(d.get("items") or []) for d in drawings
+                    if fitz.Rect(d["rect"]).intersects(c) or fitz.Rect(d["rect"]) in c)
+        if items < MIN_VECTOR_ITEMS or c.width < MIN_VECTOR_W or c.height < MIN_VECTOR_H:
+            continue
+        if abs(c) > MAX_VECTOR_PAGE_SHARE * page_area:
+            continue
+        if any(abs(c & fitz.Rect(i)) > 0.6 * abs(c) for i in images):
+            continue
+        zone = fitz.Rect(c.x0 - LABEL_MARGIN, c.y0 - LABEL_MARGIN,
+                         c.x1 + LABEL_MARGIN, c.y1 + LABEL_MARGIN)
+        box = fitz.Rect(c)
+        for ln in lines:
+            if ln.intersects(zone):
+                box |= ln
+        box = fitz.Rect(box.x0 - 4, box.y0 - 4, box.x1 + 4, box.y1 + 4) & page.rect
+        if any(abs(box & o) > 0.5 * abs(box) for o in out):
+            continue
+        out.append(box)
+    return out
+
+
 def extract_pdf(path: str, max_pages: int = 300) -> dict:
     import fitz  # pymupdf
 
@@ -253,6 +327,21 @@ def extract_pdf(path: str, max_pages: int = 300) -> dict:
                     order += 1
                 except Exception:
                     continue
+        except Exception:
+            pass
+
+        # ---- vector figures (charts and diagrams drawn as lines)
+        try:
+            pictures = [fitz.Rect(e["bbox"]) for e in elements
+                        if e["page"] == pno + 1 and e["element_type"] == "image"]
+            for rect in vector_figures(page, table_rects, pictures):
+                pix = page.get_pixmap(clip=rect, dpi=VECTOR_DPI)
+                elements.append({
+                    "page": pno + 1, "element_type": "image", "order_index": order,
+                    "bbox": [rect.x0, rect.y0, rect.x1, rect.y1], "content": None,
+                    "image_bytes": pix.tobytes("png"),
+                })
+                order += 1
         except Exception:
             pass
 

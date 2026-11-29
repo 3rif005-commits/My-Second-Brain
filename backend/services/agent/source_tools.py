@@ -27,11 +27,14 @@ import secrets
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
+import logging
 
 from services.database import get_supabase
 
 #: A capture sits inside a note for good; a short-lived link broke pictures the
 #: next day (ledger B2). Same lifetime as the viewer's captures.
+logger = logging.getLogger(__name__)
+
 LONG_LIVED = 10 * 365 * 24 * 3600
 #: Clips and audio the AI may cut in one go. yt-dlp + ffmpeg on Render's free
 #: plan can take minutes; a long clip also lands in the note as a large file.
@@ -284,12 +287,62 @@ def _element_text(el: dict) -> str:
     return content[:300]
 
 
+#: meta flag: this PDF's vector figures were looked for (pdf_elements.vector_figures).
+VECTOR_FLAG = "vector_figures"
+
+
+def backfill_vector_figures(source: dict, user_id: str) -> int:
+    """A PDF read before charts drawn as lines were figures gets them once, the
+    first time its elements are asked for — no Reprocess (a ready source has no
+    button for it), and its other elements, ids and anchors stay as they are.
+    → how many figures were added."""
+    meta = dict(source.get("meta") or {})
+    if source.get("kind") != "pdf" or meta.get(VECTOR_FLAG) or not source.get("storage_path"):
+        return 0
+    import pymupdf as fitz
+    from services.workspace import storage
+    from services.workspace.pdf_elements import VECTOR_DPI, vector_figures
+    db = get_supabase()
+    have = (db.table("resource_elements").select("page,element_type,bbox,order_index")
+            .eq("resource_id", str(source["id"])).eq("user_id", user_id).execute().data or [])
+    doc = fitz.open(stream=storage.download(source["storage_path"]), filetype="pdf")
+    rows = []
+    try:
+        for pno in range(min(doc.page_count, 300)):
+            on_page = [e for e in have if e.get("page") == pno + 1 and e.get("bbox")]
+            tables = [fitz.Rect(e["bbox"]) for e in on_page if e["element_type"] == "table"]
+            pictures = [fitz.Rect(e["bbox"]) for e in on_page if e["element_type"] == "image"]
+            order = max([int(e.get("order_index") or 0) for e in on_page] or [0])
+            for n, rect in enumerate(vector_figures(doc[pno], tables, pictures), start=1):
+                path = f"{user_id}/{source['id']}/elements/vector-p{pno + 1}-{n}.png"
+                storage.upload(path, doc[pno].get_pixmap(clip=rect, dpi=VECTOR_DPI).tobytes("png"),
+                               "image/png")
+                rows.append({"resource_id": str(source["id"]), "user_id": user_id, "page": pno + 1,
+                             "element_type": "image", "order_index": order + n,
+                             "bbox": [rect.x0, rect.y0, rect.x1, rect.y1], "content": None,
+                             "image_path": path})
+    finally:
+        doc.close()
+    if rows:
+        db.table("resource_elements").insert(rows).execute()
+    meta[VECTOR_FLAG] = 1
+    db.table("note_resources").update({"meta": meta}).eq("id", str(source["id"])).execute()
+    source["meta"] = meta
+    logger.info("source %s: %d vector figure(s) added", str(source["id"])[:8], len(rows))
+    return len(rows)
+
+
 def find_elements(args: dict, turn: SourceTurn) -> dict:
     source = turn.source(args.get("source_id"))
     if source.get("kind") in _VIDEO_KINDS:
         raise SourceToolError("A video has no figures or tables. Use workspace.capture_frame, "
                               "capture_clip, capture_audio, or search_source to read its "
                               "transcript.")
+    try:
+        backfill_vector_figures(source, turn.user_id)
+    except Exception as e:                              # noqa: BLE001 — never blocks the list
+        logger.warning("vector figure backfill for %s failed: %s", str(source.get("id"))[:8],
+                       str(e)[:200])
     q = (get_supabase().table("resource_elements")
          .select("*").eq("resource_id", str(source["id"])).eq("user_id", turn.user_id))
     page = args.get("page")
@@ -320,6 +373,14 @@ def find_elements(args: dict, turn: SourceTurn) -> dict:
            "source_id": str(source["id"]), "elements": elements}
     if more:
         out["more"] = f"{more} more — narrow by page or type."
+    if kind in ("", "image") and not any(e["type"] == "figure" for e in elements):
+        # Live 2026-11-29: asked for a graph this list didn't have, the model made up
+        # why ("an embedded raster chart the parser didn't capture") and drew one.
+        out["no_figure"] = ("No figure was detected " + (f"on page {page}" if page not in (None, "")
+                            else "in this source") + ". Only the figures listed here can be "
+                            "inserted. If the student means one that isn't listed, tell them it "
+                            "was not detected — don't guess why — and draw a new one only if "
+                            "they ask for that.")
     return out
 
 

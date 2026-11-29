@@ -233,7 +233,10 @@ def _process_resource(resource_id: str) -> None:
                 if suffix == ".pdf":
                     data = extract_pdf(tmp_path)
                     meta.update({"pages": data["page_count"],
-                                 "page_sizes": data["page_sizes"]})
+                                 "page_sizes": data["page_sizes"],
+                                 # its charts drawn as lines are already elements
+                                 # (source_tools.backfill_vector_figures skips it)
+                                 "vector_figures": 1})
                     # first-page thumbnail
                     try:
                         import fitz
