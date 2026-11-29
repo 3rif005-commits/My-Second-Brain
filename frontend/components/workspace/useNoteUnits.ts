@@ -40,6 +40,12 @@ export interface NoteUnits {
   /** Write the Overview and the revision sheet from the exercises as the note has them. */
   writeSheet: () => Promise<void>;
   writingSheet: boolean;
+  /** One rule box of the revision sheet written again from the solutions using it;
+   *  → the new box's id (ruleBack puts the old one back). */
+  refreshRule: (boxId: string, name: string, level: string) => Promise<string>;
+  ruleBack: (newBoxId: string) => void;
+  /** The box being written again right now. */
+  refreshing: string | null;
 }
 
 export function useNoteUnits(noteId: string,
@@ -240,6 +246,44 @@ export function useNoteUnits(noteId: string,
     }
   }, [noteId, editorRef, fill, refresh]);
 
+  // ── one rule box of the revision sheet, written again (phase 2 §2) ──
+  // Live: a Redo changed an answer and its rule's box kept the old formula; the
+  // only fix was writing the whole sheet again. The old box is kept for Back.
+  const [refreshing, setRefreshing] = useState<string | null>(null);
+  const oldBoxes = useRef<Map<string, AnyBlock>>(new Map());
+  const refreshRule = useCallback(async (boxId: string, name: string, level: string): Promise<string> => {
+    const ed = editorRef.current;
+    if (!ed) throw new Error("The note isn't open.");
+    const box = ed.getBlock(boxId);
+    if (!box) throw new Error("That box is no longer in the note.");
+    const exercises: Record<string, string> = {};
+    for (const u of unitsRef.current.filter((x) => x.parent_key === "")) {
+      const block = u.block_id ? ed.getBlock(u.block_id) : undefined;
+      if (block) exercises[u.key] = compactBlockHtml(await ed.blockHtml(block.id));
+    }
+    setRefreshing(boxId);
+    try {
+      const old_box = compactBlockHtml(await ed.blockHtml(boxId));
+      const res = await unitsApi.refreshRule(noteId, { name, exercises, level, old_box });
+      const now = ed.getBlock(boxId);
+      if (!now) throw new Error("That box was deleted while it was being written.");
+      const old = structuredClone(now);
+      const landed = await ed.replaceBlockWithHtml(boxId, res.html);
+      if (!landed.length) throw new Error("The new box could not be read.");
+      oldBoxes.current.set(landed[0].id, old);
+      return landed[0].id;
+    } finally {
+      setRefreshing(null);
+    }
+  }, [noteId, editorRef]);
+  const ruleBack = useCallback((newId: string) => {
+    const ed = editorRef.current;
+    const old = oldBoxes.current.get(newId);
+    if (!ed || !old || !ed.getBlock(newId)) throw new Error("The old box isn't kept any more — use Ctrl+Z.");
+    ed.replaceBlockWithBlocks(newId, [old]);
+    oldBoxes.current.delete(newId);
+  }, [editorRef]);
+
   return { units, refresh, collect, bindApplied, fill, setChecked, redo, keep, backToOld, busy,
-    check, checks, checking, writeSheet, writingSheet };
+    check, checks, checking, writeSheet, writingSheet, refreshRule, ruleBack, refreshing };
 }

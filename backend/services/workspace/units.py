@@ -1527,6 +1527,74 @@ def ai_check(note_id: str, user_id: str, key: str, answers: dict[str, str]) -> d
     return {"key": key, "results": results, "usd": round(sum(spent), 4) if spent else None}
 
 
+RULE_NOTE = """
+---
+THIS CALL REWRITES ONE BOX of the solutions page's revision sheet (RULES & FORMULAS),
+for the rule “{name}”, from how the solved questions below use it. Write that one box
+exactly as RULES & FORMULAS says — its name in bold, where it is used, the formula, when
+it holds, what each symbol means — and nothing else: no heading, no other box.
+{old}
+THE SOLVED QUESTIONS THAT USE IT:
+{solved}
+
+Write the box now:"""
+
+
+@privacy.reads_note
+def refresh_rule(note_id: str, user_id: str, name: str, exercises: dict[str, str],
+                 level: str = "", old_box: str = "") -> dict:
+    """One rule box of the revision sheet, written again from the solutions in the
+    note that use it (docs/plans/2026-11-28-units-phase2.md §2: Refresh a rule box).
+    A Redo changed an answer and its rule's box still showed the old formula; the
+    only way to fix it was to write the whole sheet again. `level` keeps the box's
+    colour, so the sheet's caps stay as they are."""
+    from core.config import settings
+    from services.ai import budget as budget_guard
+    from services.ai import usage as usage_log
+    from services.workspace import skill_html
+    from services.workspace.synthesis import _strip_fences
+    name = re.sub(r"\s+", " ", name or "").strip()[:200]
+    if not name:
+        raise ValueError("Which rule? Its box has no name.")
+    runner, source_ids, _ = _runner(note_id, user_id)
+    plan = plan_from_rows(load_rows(note_id, user_id), source_ids)
+    want = skill_html._tokens(name)
+    using = []
+    for u in children(plan["units"], ""):
+        html = (exercises.get(u["key"]) or "").strip()
+        if not html:
+            continue
+        html = restore_keys(html, subtree(plan["units"], u["key"]))
+        if any(skill_html._same_rule(want, r["tokens"]) for r in skill_html._rule_uses(html)):
+            using.append(html)
+    if not using:
+        raise ValueError(f"No solution in the note names “{name}” on its Rule line any more — "
+                         "the box can go.")
+    old = (f"\nTHE BOX AS IT IS NOW (correct it; keep what is right):\n{old_box[:4000]}\n"
+           if old_box.strip() else "")
+    mark = len(usage_log.RECENT)
+    with usage_log.annotate(surface="workspace", job="skill", skill=SKILL, trigger="user",
+                            note_id=note_id, user_id=user_id), \
+         budget_guard.limit(settings.max_usd_per_run or None):
+        raw = _strip_fences(runner.complete(runner.prefix, RULE_NOTE.format(
+            name=name, old=old, solved="\n".join(using)), RULE_OUTPUT_CAP))
+    _, boxes, _ = skill_html._split_boxes(raw)
+    box = next((h for _, h in boxes if (m := skill_html._BOX_NAME.search(h))
+                and skill_html._same_rule(want, skill_html._tokens(m.group(1)))), None)
+    if box is None:
+        raise ValueError("The new box came back for another rule, or not as a box. Try again.")
+    if level in skill_html._RULE_LEVELS:
+        box = re.sub(r'data-callout-type="[A-Z]+"', f'data-callout-type="{level}"', box, count=1)
+    spent = [r["estimated_usd"] for r in list(usage_log.RECENT)[mark:]
+             if r.get("estimated_usd") is not None]
+    return {"html": skill_html.inline_math(skill_html.diagrams(box)),
+            "usd": round(sum(spent), 4) if spent else None}
+
+
+#: One rule box: a few lines and a formula.
+RULE_OUTPUT_CAP = 1500
+
+
 @privacy.reads_note
 def finish_from_note(note_id: str, user_id: str, exercises: dict[str, str]) -> dict:
     """The Overview and the revision sheet, from the exercises as the note holds

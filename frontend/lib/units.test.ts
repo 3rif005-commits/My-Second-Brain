@@ -16,6 +16,7 @@ import { extractEmbeddedBlocks, restoreEmbeddedBlocks } from "@/lib/embeddedBloc
 import {
   bindUnits, headingBlocks, isUntouchedSkeleton, markOf, needsOf, progress, readDraftUnits, unitPassages,
   type Unit,
+  ruleBoxes,
 } from "./units";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -158,5 +159,29 @@ describe("the AI check", () => {
     const { checkSummary } = await import("./units");
     const r = (verdict: "agree" | "differ" | "unsure") => ({ key: "k", verdict, blind: "", note: "", why: "" });
     expect(checkSummary([r("agree"), r("agree"), r("differ"), r("unsure")])).toBe("2 agree · 1 differs · 1 not sure");
+  });
+});
+
+describe("the revision sheet's rule boxes", () => {
+  const p = (text: string, bold = false) => ({ type: "paragraph", content: [{ type: "text", text, styles: bold ? { bold: true } : {} }], children: [] });
+  const h = (id: string, level: number, text: string, children: unknown[] = []) =>
+    ({ id, type: "heading", props: { level }, content: [{ type: "text", text, styles: {} }], children });
+  const box = (id: string, name: string, level = "NOTE") => ({ id, type: "callout", props: { calloutType: level }, content: [],
+    children: [{ ...p(name, true), content: [{ type: "text", text: name, styles: { bold: true } }, { type: "text", text: " (Ex. 01)", styles: {} }] }] });
+
+  it("finds the boxes after Rules & formulas, up to the next heading, by name and colour", () => {
+    const doc = [h("ex1", 2, "Exercise 01"), box("trap", "Not a rule box"),
+      h("sheet", 2, "Revision sheet"), h("rules", 3, "Rules & formulas"), p("🟥 must know · 🟧 core"),
+      box("b1", "Static gain", "WARNING"), box("b2", "Broïda graphical identification"),
+      h("key", 3, "Answer key"), box("b3", "Not a rule box either"), h("next", 2, "Notes")];
+    expect(ruleBoxes(doc, "sheet")).toEqual([
+      { id: "b1", name: "Static gain", level: "WARNING" },
+      { id: "b2", name: "Broïda graphical identification", level: "NOTE" }]);
+  });
+
+  it("reads a sheet nested under its heading too, and nothing without one", () => {
+    const doc = [h("sheet", 2, "Revision sheet", [h("rules", 3, "Rules & formulas"), box("b1", "Static gain")])];
+    expect(ruleBoxes(doc, "sheet").map((b) => b.id)).toEqual(["b1"]);
+    expect(ruleBoxes(doc, null)).toEqual([]);
   });
 });

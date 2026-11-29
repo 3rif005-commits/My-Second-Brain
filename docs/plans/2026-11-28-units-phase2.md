@@ -58,7 +58,10 @@ The live Exercise 3 band fails on both F1 and F2.
 ## 2. Later in this phase
 
 
-- **Refresh a rule box** on the revision sheet from the solutions that use it.
+- [x] **Refresh a rule box** on the revision sheet from the solutions that use it: a ↻ mark on each
+  box under Rules & formulas; one call with the solutions whose Rule line names it (and the box
+  as it is); its colour is kept so the sheet's caps hold; Keep / Back to old
+  (`units.refresh_rule`, `POST /notes/{id}/units/rule`, `RuleMarks`). 2026-11-29.
 - **Add as a question**: select a passage in the sheet → a new part in the plan and the note.
 - **Chat → a part**: the chat may propose a fix to a part as a suggestion (Keep / Back),
   instead of refusing.

@@ -638,3 +638,53 @@ def test_a_quote_over_several_lines_keeps_its_newlines():
     raw = r'{"quote": "a) Find the frequency.\nb) Find the intensity.\nfinal: $\frac{P}{A}$"}'
     assert json.loads(units.latex_safe_json(raw))["quote"] == \
         "a) Find the frequency.\nb) Find the intensity.\nfinal: $\\frac{P}{A}$"
+
+
+# ── refresh one rule box (docs/plans/2026-11-28-units-phase2.md §2) ──────────
+
+class RuleModel:
+    def __init__(self, box):
+        self.box, self.calls = box, []
+
+    def __call__(self, prefix, note, max_tokens):
+        self.calls.append(note)
+        return self.box
+
+
+def _rule_note(monkeypatch, model):
+    p = plan()
+    monkeypatch.setattr(units, "_runner", lambda n, u: (units.Runner("S", [SHEET], model), [], None))
+    monkeypatch.setattr(units, "load_rows", lambda n, u: [])
+    monkeypatch.setattr(units, "plan_from_rows", lambda r, s: p)
+    ex1 = ('<details open data-level="2"><summary><h2>Exercise 01</h2></summary>'
+           '<details data-level="3"><summary><h3>(a) Frequency</h3></summary>'
+           '<p><strong>Rule:</strong> wave speed relation $c = \\lambda f$</p>'
+           '<p data-background-color="green"><strong>Answer:</strong> 4.74 × 10^14 Hz</p></details></details>')
+    ex2 = ('<details data-level="2"><summary><h2>Exercise 02</h2></summary>'
+           '<p><strong>Rule:</strong> definition of momentum</p>'
+           '<p data-background-color="green"><strong>Answer:</strong> B</p></details>')
+    return {"1": ex1, "2": ex2}
+
+
+def test_one_rule_box_is_written_again_from_the_solutions_that_use_it(monkeypatch):
+    box = ('<div data-type="callout" data-callout-type="NOTE" data-callout-icon="📐">'
+           '<p><strong>Wave speed relation</strong> (Ex. 01)</p><div data-type="math">c = \\lambda f</div></div>')
+    model = RuleModel("```html\n" + box + "\n```")
+    exercises = _rule_note(monkeypatch, model)
+    out = units.refresh_rule.__wrapped__("n", "u", "Wave speed relation", exercises, "WARNING",
+                                         "<div>old box</div>")
+    assert 'data-callout-type="WARNING"' in out["html"]            # its colour on the sheet is kept
+    assert "Wave speed relation" in out["html"]
+    note = model.calls[0]
+    assert "“Wave speed relation”" in note and "old box" in note
+    assert "Exercise 01" in note and "Exercise 02" not in note     # only the solutions using it
+
+
+def test_a_rule_no_solution_uses_or_a_box_for_another_rule_is_refused(monkeypatch):
+    exercises = _rule_note(monkeypatch, RuleModel(""))
+    with pytest.raises(ValueError, match="the box can go"):
+        units.refresh_rule.__wrapped__("n", "u", "Gauss's law", exercises)
+    other = ('<div data-type="callout" data-callout-type="NOTE"><p><strong>Snell law</strong></p></div>')
+    exercises = _rule_note(monkeypatch, RuleModel(other))
+    with pytest.raises(ValueError, match="another rule"):
+        units.refresh_rule.__wrapped__("n", "u", "Wave speed relation", exercises)

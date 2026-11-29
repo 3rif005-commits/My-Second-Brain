@@ -10,9 +10,9 @@
 // toggle still shows what is inside. Click it for: the question in the sheet,
 // Mark checked, Check with AI, Redo, Redo with a note.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronRight, ExternalLink, Loader2, RotateCcw, ShieldCheck, Sparkles, Undo2 } from "lucide-react";
+import { Check, ChevronRight, ExternalLink, Loader2, RefreshCw, RotateCcw, ShieldCheck, Sparkles, Undo2 } from "lucide-react";
 import {
-  answersUnder, checkSummary, childrenOf, markOf, progress,
+  answersUnder, checkSummary, childrenOf, markOf, progress, ruleBoxes,
   type CheckResult, type MarkKind, type SolveProgress, type Unit,
 } from "@/lib/units";
 import katex from "katex";
@@ -316,5 +316,94 @@ function UnitMenu({ u, api, problems, isLeaf, sourceTitle, onOpenSource, onClose
       {busy && <p className="mt-1.5 text-ink-secondary"><Loader2 size={11} className="mr-1 inline animate-spin" />Writing it again…</p>}
       {error && <p className="mt-1.5 text-red-600">{error}</p>}
     </div>
+  );
+}
+
+
+/** A mark on each rule box of the revision sheet: Refresh this box from the
+ *  solutions that use it (phase 2 §2), with Back to old. A Redo that changed an
+ *  answer left its rule's box showing the old formula; only a whole new sheet
+ *  could fix it. */
+export function RuleMarks({ api, contentRef, getDocument }: {
+  api: NoteUnits;
+  contentRef: React.RefObject<HTMLDivElement | null>;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  getDocument: () => any[];
+}) {
+  const sheetId = api.units.find((u) => u.key === "revision")?.block_id ?? null;
+  const [places, setPlaces] = useState<{ id: string; name: string; level: string; top: number }[]>([]);
+  const [open, setOpen] = useState<string | null>(null);
+  const [fresh, setFresh] = useState<string | null>(null);     // the box just written: Back offered
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const box = contentRef.current;
+    if (!box || !sheetId) { setPlaces([]); return; }
+    let frame = 0;
+    const place = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const base = box.getBoundingClientRect().top;
+        const next = ruleBoxes(getDocument(), sheetId).flatMap((b) => {
+          const r = box.querySelector(`[data-id="${CSS.escape(b.id)}"]`)?.getBoundingClientRect();
+          return r && r.height > 0 ? [{ ...b, top: r.top - base }] : [];
+        });
+        setPlaces((prev) => JSON.stringify(prev) === JSON.stringify(next) ? prev : next);
+      });
+    };
+    place();
+    const ro = new ResizeObserver(place);
+    ro.observe(box);
+    const mo = new MutationObserver(place);
+    mo.observe(box, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-show-children", "class"] });
+    return () => { cancelAnimationFrame(frame); ro.disconnect(); mo.disconnect(); };
+  }, [sheetId, contentRef, getDocument]);
+
+  async function refresh(b: { id: string; name: string; level: string }) {
+    setError(null);
+    try {
+      const id = await api.refreshRule(b.id, b.name, b.level);
+      setFresh(id);
+      setOpen(id);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not write it again.");
+    }
+  }
+
+  return (
+    <>
+      {places.map((b) => (
+        <div key={b.id} className="absolute right-0" style={{ top: b.top + 2 }}>
+          <button type="button" data-unit-mark onClick={() => { setError(null); setOpen(open === b.id ? null : b.id); }}
+            aria-label={`${b.name}: refresh this box`} title="Refresh this box from the solutions that use it"
+            className="flex size-5 items-center justify-center rounded-full text-ink-secondary hover:bg-surface-hover"
+            data-testid="rule-mark">
+            {api.refreshing === b.id ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={11} />}
+          </button>
+          {open === b.id && (
+            <div className="absolute right-6 top-0 z-30 w-64 rounded-lg border border-border bg-surface p-2.5 text-[12.5px] shadow-lg"
+              data-testid="rule-menu">
+              <p className="mb-1.5 font-medium text-ink">{b.name}</p>
+              {fresh === b.id ? (
+                <div className="flex items-center gap-1">
+                  <span className="mr-auto text-accent-600">New version</span>
+                  <button type="button" className={btn} onClick={() => { setFresh(null); setOpen(null); }}><Check size={12} /> Keep</button>
+                  <button type="button" className={btn} onClick={() => {
+                    try { api.ruleBack(b.id); setFresh(null); setOpen(null); }
+                    catch (e) { setError(e instanceof Error ? e.message : "Could not go back."); }
+                  }}><Undo2 size={12} /> Back to old</button>
+                </div>
+              ) : (
+                <button type="button" className={btn} disabled={api.refreshing !== null} onClick={() => void refresh(b)}>
+                  <RefreshCw size={12} /> Refresh this box from the solutions
+                </button>
+              )}
+              {api.refreshing === b.id && <p className="mt-1.5 text-ink-secondary"><Loader2 size={11} className="mr-1 inline animate-spin" />Writing it again…</p>}
+              {error && <p className="mt-1.5 text-red-600">{error}</p>}
+            </div>
+          )}
+        </div>
+      ))}
+    </>
   );
 }

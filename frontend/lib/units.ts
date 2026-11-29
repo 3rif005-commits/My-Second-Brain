@@ -240,6 +240,13 @@ export const unitsApi = {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ exercises }),
       })),
+  /** One rule box of the revision sheet, written again from the solutions using it. */
+  refreshRule: async (noteId: string, body: { name: string; exercises: Record<string, string>;
+                                             level: string; old_box: string }) =>
+    json<{ html: string; usd: number | null }>(
+      await fetch(`${base(noteId)}/rule`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      })),
   redo: async (noteId: string, key: string, currentHtml: string, note: string) =>
     json<{ key: string; html: string; problems: Record<string, string[]>; usd: number | null }>(
       await fetch(`${base(noteId)}/${encodeURIComponent(key)}/redo`, {
@@ -369,4 +376,54 @@ export function needsOf(block: AnyBlock): string[] | null {
     return text.slice(NEEDS_LABEL.length).split(/[·,;]/).map((x) => x.trim()).filter(Boolean);
   }
   return null;
+}
+
+
+// ---- the revision sheet's rule boxes (Refresh a rule box, phase 2 §2) ---------
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type RBlock = any;
+
+const plainText = (content: RBlock): string => Array.isArray(content)
+  ? content.map((c: RBlock) => (typeof c?.text === "string" ? c.text : c?.type === "link" ? plainText(c.content) : "")).join("")
+  : "";
+
+/** A rule box's name: the bold run at the start of its first line. */
+function boxName(b: RBlock): string {
+  const first = Array.isArray(b.content) && b.content.length ? b.content
+    : (b.children ?? []).find((c: RBlock) => Array.isArray(c.content) && c.content.length)?.content;
+  if (!Array.isArray(first)) return "";
+  const bold = first.find((c: RBlock) => typeof c?.text === "string" && c.text.trim() && c.styles?.bold);
+  return (bold?.text ?? "").trim() || plainText(first).replace(/\s*\(.*$/, "").trim();
+}
+
+/** The rule boxes under the revision sheet's "Rules & formulas", in page order:
+ *  callouts between that heading and the next one. The sheet may hold them as its
+ *  heading's children or as the blocks after it. */
+export function ruleBoxes(doc: RBlock[], sheetHeadingId: string | null | undefined):
+    { id: string; name: string; level: string }[] {
+  const find = (list: RBlock[]): { list: RBlock[]; at: number } | null => {
+    const i = list.findIndex((b) => b.id === sheetHeadingId);
+    if (i >= 0) return { list, at: i };
+    for (const b of list) { const r = find(b.children ?? []); if (r) return r; }
+    return null;
+  };
+  const here = sheetHeadingId ? find(doc ?? []) : null;
+  if (!here) return [];
+  const heading = here.list[here.at];
+  const after = heading.children?.length ? heading.children : here.list.slice(here.at + 1);
+  const out: { id: string; name: string; level: string }[] = [];
+  let inRules = false;
+  for (const b of after) {
+    if (b.type === "heading") {
+      const t = plainText(b.content);
+      if (Number(b.props?.level) <= 2 && b.id !== sheetHeadingId) break;      // the next section
+      inRules = /rules\s*(&|and)\s*formulas/i.test(t);
+      const inner = inRules && b.children?.length ? b.children : [];
+      for (const c of inner) if (c.type === "callout" && boxName(c)) out.push({ id: c.id, name: boxName(c), level: String(c.props?.calloutType ?? "") });
+      continue;
+    }
+    if (inRules && b.type === "callout" && boxName(b)) out.push({ id: b.id, name: boxName(b), level: String(b.props?.calloutType ?? "") });
+  }
+  return out;
 }

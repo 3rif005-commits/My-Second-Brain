@@ -25,7 +25,7 @@ import {
   applyOp, noteOutline, registerNoteOps, undoOp, NOTE_OP_EVENT,
   type Applied, type NoteOpStateDetail, type OpState, type OpTarget,
 } from "@/lib/noteOps";
-import { UnitMarks, UnitProgressLine } from "./UnitMarks";
+import { UnitMarks, UnitProgressLine, RuleMarks } from "./UnitMarks";
 
 const BlockEditor = dynamic(
   () => import("@/components/editor/BlockEditor").then((m) => m.BlockEditor),
@@ -121,6 +121,8 @@ export function NotePane({
   const units = useNoteUnits(note.id, editorRef);
   const unitsRef = useRef(units);
   unitsRef.current = units;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const getDocument = useCallback((): any[] => editorRef.current?.getDocument() ?? [], []);
   const [openUnit, setOpenUnit] = useState<string | null>(null);
   // Only the parts still in the note count: a part whose heading was deleted
   // (or replaced) has no mark and no place in "N of M checked".
@@ -658,6 +660,7 @@ export function NotePane({
           <UnitMarks api={liveUnits} contentRef={contentRef} openKey={openUnit} setOpenKey={setOpenUnit}
             sourceTitle={(id) => sourceById.get(id)?.title ?? "source"}
             onOpenSource={(id, page) => onJump(id, page)} />
+          <RuleMarks api={units} contentRef={contentRef} getDocument={getDocument} />
           <label htmlFor={`pane-title-${note.id}`} className="sr-only">Note title</label>
           <input
             id={`pane-title-${note.id}`}

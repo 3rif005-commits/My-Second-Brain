@@ -914,6 +914,28 @@ def finish_units(note_id: str, body: UnitFinish, authorization: str = Header()):
         raise HTTPException(status_code=400, detail={"error": str(e)})
 
 
+class UnitRule(BaseModel):
+    name: str
+    #: key → that exercise's HTML, as the note holds it now
+    exercises: dict[str, str] = {}
+    level: str = ""
+    old_box: str = ""
+
+
+@router.post("/notes/{note_id}/units/rule")
+def refresh_rule(note_id: str, body: UnitRule, authorization: str = Header()):
+    """One rule box of the revision sheet, written again from the solutions using it."""
+    user_id = get_user_id(authorization)
+    _own_note(note_id, user_id)
+    from services.workspace import units
+    exercises = {k[:40]: v[:120_000] for k, v in list(body.exercises.items())[:40]}
+    try:
+        return units.refresh_rule(note_id, user_id, body.name[:200], exercises,
+                                  body.level[:20], body.old_box[:8000])
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail={"error": str(e)})
+
+
 @router.post("/notes/{note_id}/units/{key}/check")
 def check_unit(note_id: str, key: str, body: UnitCheck, authorization: str = Header()):
     """Check with AI: a blind solve of the part compared with the note's answers
