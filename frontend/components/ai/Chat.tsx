@@ -499,9 +499,16 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
       let buf = "";
+      // Live 2026-11-29: a stream cut mid-turn (the backend restarting for a deploy)
+      // ended with no `done` and left an empty reply, saying nothing.
+      let finished = false;
       while (true) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done) {
+          if (!finished && !opts.job) setError("The connection to the server was lost before "
+            + "the answer finished (it may have been restarting). Nothing more was done — ask again.");
+          break;
+        }
         buf += decoder.decode(value, { stream: true });
         const lines = buf.split("\n");
         buf = lines.pop() ?? "";
@@ -619,6 +626,7 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
                 : it
             ));
           } else if (ev.type === "done") {
+            finished = true;
             if (ev.thread_id) adoptThreadId(ev.thread_id as string);
           } else if (ev.type === "error") {
             setError(ev.content as string);
