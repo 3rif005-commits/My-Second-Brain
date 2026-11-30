@@ -110,6 +110,10 @@ SAY_DO_NUDGE = (
     "has been taken back. If the student asked for that change, make it now with the tool. "
     "If you cannot, say plainly that it was NOT done, and why. If you are only answering in "
     "the chat, or offering, answer again without saying that anything was done.")
+EMPTY_NUDGE = (
+    "[The app, not the student:] You ended with no reply at all, so the student sees nothing. "
+    "In one or two sentences, tell them what you did (only what the tool results above show) "
+    "and put each [[src:…]] token from them on its own line.")
 CUT_NUDGE = (
     "[The app, not the student:] Your last reply was cut off at its length limit before it "
     "finished, so nothing in it was carried out and it has been taken back. Do it again "
@@ -1088,7 +1092,11 @@ async def _stream_loop(
     approvals = approvals or set()
     record = record if record is not None else TurnRecord()
     tag = tag or uuid.uuid4().hex[:8]
-    nudged = retried_cut = False
+    nudged = retried_cut = asked_empty = False
+    # Every [[src:…]] token a source tool gave this turn, and all the text the student
+    # keeps seeing: a token the reply leaves out is a figure that never reaches Insert.
+    tokens: list[str] = []
+    turn_text = ""
     may_change = any(t.get("name") not in READ_ONLY_TOOLS for t in tool_schemas)
 
     # A call repeated with the same arguments is answered from the first one, not
@@ -1140,6 +1148,7 @@ async def _stream_loop(
                     usage_log.tokens_from_chars(len("".join(assistant_text))))
 
         text = "".join(assistant_text)
+        turn_text += text
         cut = stop_reason == "length"
         logger.info("chat %s round %d: %s stop=%s text=%d calls=%s", tag, round_index + 1,
                     provider.model, stop_reason or "-", len(text),
@@ -1153,6 +1162,7 @@ async def _stream_loop(
                 max_tokens = max(max_tokens, CUT_RETRY_MAX_TOKENS)
                 if text:
                     yield _ev({"type": "retract", "chars": len(text)})
+                    turn_text = turn_text[:len(turn_text) - len(text)]
                 messages_payload.append({"role": "assistant", "content": text or "…"})
                 messages_payload.append({"role": "user", "content": CUT_NUDGE})
                 continue
@@ -1163,9 +1173,26 @@ async def _stream_loop(
                 logger.info("chat %s round %d: claimed a change with none made; sent back",
                             tag, round_index + 1)
                 yield _ev({"type": "retract", "chars": len(text)})
+                turn_text = turn_text[:len(turn_text) - len(text)]
                 messages_payload.append({"role": "assistant", "content": text})
                 messages_payload.append({"role": "user", "content": SAY_DO_NUDGE})
                 continue
+            if (not text.strip() and not asked_empty and record.actions
+                    and round_index + 1 < MAX_TOOL_ROUNDS):
+                # Live 2026-11-30: find_elements, insert_figure — then an empty reply,
+                # so no figure and no word to the student.
+                asked_empty = True
+                logger.info("chat %s round %d: empty reply after tool work; asked for one",
+                            tag, round_index + 1)
+                messages_payload.append({"role": "assistant", "content": "…"})
+                messages_payload.append({"role": "user", "content": EMPTY_NUDGE})
+                continue
+            missing = [t for t in tokens if t not in turn_text]
+            if missing:
+                # The block exists only through its token in the reply: add what it left out.
+                extra = "\n\n" + "\n\n".join(missing)
+                yield _ev({"type": "text", "content": extra})
+                text += extra
             if cut:
                 yield _ev({"type": "error", "content": "The answer was cut off at the "
                            "model's length limit; nothing more was done. Ask again, or ask "
@@ -1556,6 +1583,8 @@ async def _stream_loop(
             yield _ev({"type": "tool_result", "id": slot["id"],
                        "summary": summary, "data": result})
             if not tool.startswith("mcp.") and insert:
+                if insert.get("token"):
+                    tokens.append(str(insert["token"]))
                 yield _ev({"type": "source_insert", **insert})
             if not tool.startswith("mcp.") and note_op:
                 yield _ev({"type": "note_op", "id": slot["id"], **note_op})

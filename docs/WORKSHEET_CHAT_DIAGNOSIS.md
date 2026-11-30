@@ -170,3 +170,15 @@ order by created_at;
 
 A turn with one row near 6,144 output tokens was cut off; one row with few tokens stopped by
 choice; eight rows in a row is a refused-call loop.
+
+## 7. Live check after the deploy (2026-11-29/30)
+
+| Seen live | Verdict |
+|---|---|
+| Ex. Series 01 #45: "Done! I've inserted the plot", no tool call → **⚠ This reply says it changed the note, but no change was made**; the next message really inserted it (its receipt: "Add a live block after …") | the check and the receipt work; the in-turn send-back did not move Qwen that time |
+| #49 "let's go to exercise four": the job added Exercise 04 ("the 3 already there keep their answers") **and** `worksheet.solve` wrote it, in one turn | fixed (2.3.2) |
+| #53: "I need to be straight with you: I have NOT made any changes in this turn." | the receipts reach the model |
+| #51: re-writing Exercise 01 (d) by hand kept failing — the guard sends a plan's exercise to `worksheet.solve`, and the solver needed the part's heading, which was gone | **fixed**: `worksheet.solve` puts a removed part's skeleton back in its place first (`units.part_skeleton`, `GET …/units/{key}/skeleton`) |
+| Lecture note, "insert Figure 4 from p. 3": find_elements and insert_figure ran, then an **empty reply** — no figure, no word | **fixed**: an empty final reply after tool work is asked for once, and a `[[src:…]]` token the reply leaves out is added to it |
+| Two replies empty while the backend restarted for a deploy | **fixed**: a stream that ends without `done` says the connection was lost |
+

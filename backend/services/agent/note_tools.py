@@ -480,7 +480,9 @@ continue, finish or redo an exercise or part, call worksheet.solve — the note 
 the worksheet's rules and checks. NEVER solve a plan's exercise in the chat; say in one line
 that it is being written in the note. For an exercise the plan lacks, run the solve-worksheet
 job, which adds it to the plan — then call worksheet.solve for it in the same turn. For ONE
-question the plan missed, call worksheet.add_question with the sheet's words, then worksheet.solve. Never write
+question the plan missed, call worksheet.add_question with the sheet's words, then worksheet.solve.
+A part the plan marks NO LONGER IN THE NOTE is written back by worksheet.solve too: the note puts
+its heading back first. Never write
 a worksheet exercise yourself with note.insert, even when the outline doesn't show it yet: the
 note may still be writing it.
 """.strip()

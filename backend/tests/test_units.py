@@ -748,3 +748,18 @@ def test_a_question_already_in_the_plan_is_refused_without_a_call(monkeypatch):
     with pytest.raises(ValueError, match="already in the plan: 1.1"):
         units.add_question.__wrapped__("n", "u", "a) Find the frequency of the wave.", 1)
     assert calls == [] and inserted == []
+
+
+def test_a_removed_part_gets_its_skeleton_back_in_its_place(monkeypatch):
+    # Live 2026-11-30: Exercise 01 (d), (e) gone from the note; nothing could put them back.
+    p = plan()
+    monkeypatch.setattr(units, "load_rows", lambda n, u: _rows_of(p, written={"1", "1.1", "1.2"}))
+    monkeypatch.setattr(units, "plan_from_rows", lambda r, s: p)
+    second = units.part_skeleton("n", "u", "1.2")
+    assert second["after"] == "1.1" and 'data-unit="1.2"' in second["html"]
+    first = units.part_skeleton("n", "u", "1.1")
+    assert first["before"] == "1.2"
+    last_ex = units.part_skeleton("n", "u", "2")
+    assert last_ex["after"] == "1"
+    with pytest.raises(ValueError, match="not in this note's plan"):
+        units.part_skeleton("n", "u", "9")

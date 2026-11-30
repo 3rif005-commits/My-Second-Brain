@@ -240,6 +240,9 @@ export const unitsApi = {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ exercises }),
       })),
+  /** A part's skeleton and its place: to put back a part whose heading left the note. */
+  skeleton: async (noteId: string, key: string) =>
+    json<UnitAdded>(await fetch(`${base(noteId)}/${encodeURIComponent(key)}/skeleton`)),
   /** Add as a question: a passage of the sheet the plan missed → a new planned part. */
   addQuestion: async (noteId: string, passage: string, page?: number) =>
     json<UnitAdded>(await fetch(`${base(noteId)}/question`, {

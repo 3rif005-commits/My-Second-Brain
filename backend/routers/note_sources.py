@@ -914,6 +914,18 @@ def finish_units(note_id: str, body: UnitFinish, authorization: str = Header()):
         raise HTTPException(status_code=400, detail={"error": str(e)})
 
 
+@router.get("/notes/{note_id}/units/{key}/skeleton")
+def part_skeleton(note_id: str, key: str, authorization: str = Header()):
+    """A part's skeleton and its place, to put back a part whose heading left the note."""
+    user_id = get_user_id(authorization)
+    _own_note(note_id, user_id)
+    from services.workspace import units
+    try:
+        return units.part_skeleton(note_id, user_id, key)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail={"error": str(e)})
+
+
 class UnitQuestion(BaseModel):
     passage: str
     page: int | None = None

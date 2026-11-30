@@ -254,3 +254,38 @@ async def test_the_chat_can_add_a_question_the_plan_missed_then_solve_it():
     assert ev["note_id"] == "note-1" and ev["after"] == "2.2" and ev["key"] == "2.3"
     assert any(e["type"] == "unit_solve" and e["key"] == "2.3" for e in events)
     assert [a["tool"] for a in record.actions] == ["worksheet.add_question", "worksheet.solve"]
+
+
+# ── a reply that forgets its figure (live 2026-11-30) ────────────────────────
+
+def _figure_tool(stream, monkeypatch):
+    from services.agent import source_tools
+    monkeypatch.setattr(source_tools, "execute", lambda tool, args, turn: {
+        "token": "[[src:ab12cd]]", "summary": "figure, p. 3",
+        "insert": {"token": "[[src:ab12cd]]", "kind": "figure"}})
+    return source_tools
+
+
+@pytest.mark.asyncio
+async def test_an_empty_reply_after_tool_work_is_asked_for_once(monkeypatch):
+    # find_elements, insert_figure — then nothing: no figure, no word to the student.
+    source_tools = _figure_tool(None, monkeypatch)
+    stream = _Scripted([call("c1", "workspace.insert_figure", {"element_id": "e1"}), say(""),
+                        say("Here is Figure 4 from page 3:\n\n[[src:ab12cd]]")])
+    events, _ = await _run(stream, tools=[{"name": "workspace.insert_figure"}],
+                           source_turn=source_tools.SourceTurn(note_ids=["n"], user_id="u1"))
+    assert len(stream.requests) == 3
+    assert "no reply at all" in stream.requests[2][-1]["content"]
+    text = "".join(e["content"] for e in events if e["type"] == "text")
+    assert text.count("[[src:ab12cd]]") == 1                       # not added twice
+
+
+@pytest.mark.asyncio
+async def test_a_token_the_reply_leaves_out_is_added_to_it(monkeypatch):
+    source_tools = _figure_tool(None, monkeypatch)
+    stream = _Scripted([call("c1", "workspace.insert_figure", {"element_id": "e1"}),
+                        say("I've added Figure 4 at the end of your answer.")])
+    events, record = await _run(stream, tools=[{"name": "workspace.insert_figure"}],
+                                source_turn=source_tools.SourceTurn(note_ids=["n"], user_id="u1"))
+    text = "".join(e["content"] for e in events if e["type"] == "text")
+    assert text.endswith("\n\n[[src:ab12cd]]") and record.final_text.endswith("[[src:ab12cd]]")

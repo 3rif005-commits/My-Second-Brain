@@ -490,6 +490,12 @@ export function NotePane({
       // A part the job added this same turn: its skeleton may still be landing in the
       // note (the card puts it in as the chat goes on). Wait for it, briefly.
       const ready = async () => {
+        // A part whose heading left the note (live 2026-11-30: Exercise 01 (d), (e)):
+        // its skeleton goes back in its place first, then it is written as usual.
+        const known = unitsRef.current.units.find((x) => x.key === d.key);
+        if (known?.block_id && !editorRef.current?.getBlock(known.block_id)) {
+          await insertUnit(await unitsApi.skeleton(note.id, d.key));
+        }
         for (let i = 0; i < 40; i++) {
           const u = unitsRef.current.units.find((x) => x.key === d.key);
           if (u?.block_id && editorRef.current?.getBlock(u.block_id)) return;

@@ -1639,6 +1639,27 @@ def add_question(note_id: str, user_id: str, passage: str, page: int | None = No
 ADD_OUTPUT_CAP = 1500
 
 
+def part_skeleton(note_id: str, user_id: str, key: str) -> dict:
+    """A planned part's skeleton and where it goes, to put back a part whose heading
+    left the note. Live 2026-11-30: Exercise 01 (d) and (e) were gone, the plan still
+    said written; Redo needs the heading, and the chat may not write an exercise by
+    hand — so nothing could bring them back. No model call. → {key, title, html,
+    after (the previous part at its level) | before (the next one, or the sheet)}."""
+    from services.workspace import skill_html
+    rows = load_rows(note_id, user_id)
+    units = plan_from_rows(rows, [])["units"] if rows else []
+    u = next((x for x in units if x["key"] == key), None)
+    if u is None:
+        raise ValueError("That part is not in this note's plan.")
+    sibs = [x for x in units if x.get("parent_key") == u.get("parent_key") and x["key"]
+            and x["key"] != "revision"]
+    i = next(n for n, x in enumerate(sibs) if x["key"] == key)
+    placement = ({"after": sibs[i - 1]["key"]} if i > 0
+                 else {"before": sibs[i + 1]["key"]} if i + 1 < len(sibs) else {"before": "revision"})
+    return {"key": key, "title": u.get("title") or key, "parent_key": u.get("parent_key") or "",
+            "html": skill_html.inline_math(_skeleton_unit(u, units)), **placement}
+
+
 RULE_NOTE = """
 ---
 THIS CALL REWRITES ONE BOX of the solutions page's revision sheet (RULES & FORMULAS),
