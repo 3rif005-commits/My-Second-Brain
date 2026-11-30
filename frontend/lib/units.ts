@@ -256,11 +256,11 @@ export const unitsApi = {
       await fetch(`${base(noteId)}/rule`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
       })),
-  redo: async (noteId: string, key: string, currentHtml: string, note: string) =>
+  redo: async (noteId: string, key: string, currentHtml: string, note: string, beforeHtml = "") =>
     json<{ key: string; html: string; problems: Record<string, string[]>; usd: number | null }>(
       await fetch(`${base(noteId)}/${encodeURIComponent(key)}/redo`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ current_html: currentHtml, note }),
+        body: JSON.stringify({ current_html: currentHtml, note, before_html: beforeHtml }),
       })),
 };
 

@@ -144,7 +144,16 @@ export function useNoteUnits(noteId: string,
     setBusy((s) => new Set(s).add(key));
     try {
       const current = compactBlockHtml(await ed.blockHtml(block.id));
-      const res = await unitsApi.redo(noteId, key, current, note);
+      // The parts before it in its exercise, as the note has them: their results carry
+      // forward (live 2026-11-30: (d) redone alone took zeta = 0.68; (c) had found 0.45).
+      const me = unitsRef.current.find((u) => u.key === key);
+      let before = "";
+      for (const s of unitsRef.current.filter((u) => me && u.parent_key === me.parent_key && me.parent_key
+          && u.position < me.position).sort((a, b) => a.position - b.position)) {
+        const b = s.block_id ? ed.getBlock(s.block_id) : undefined;
+        if (b) before += compactBlockHtml(await ed.blockHtml(b.id)) + "\n";
+      }
+      const res = await unitsApi.redo(noteId, key, current, note, before.slice(-15_000));
       const now = blockOf(key);
       if (!now) throw new Error("That part was deleted while it was being written.");
       const bindings = unitsRef.current

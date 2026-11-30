@@ -526,13 +526,18 @@ def write_note(u: dict, units: list[dict], rules: list[dict], extra: str = "") -
                              extra=extra)
 
 
-def redo_extra(current_html: str, note: str) -> str:
+def redo_extra(current_html: str, note: str, before_html: str = "") -> str:
     note = (note or "").strip()
     ask = (f'The student read this part and asks: "{note}". Do what they ask and '
            "keep everything they did not ask to change." if note else
            "The student wants it written again: solve it afresh from the sheet, "
            "check every step, and keep what was right.")
-    return ("\nITS CURRENT VERSION, which this call replaces:\n"
+    # A part written alone saw none of the parts before it (live 2026-11-30:
+    # Exercise 01 (d) took zeta = 0.68 while (c), above it, had found 0.45).
+    before = ("\nTHE PARTS BEFORE IT IN THIS EXERCISE, AS THE NOTE HAS THEM NOW — a value "
+              "found there is the one to use here, unless this part's question says "
+              "otherwise:\n" + before_html.strip()[:15_000] + "\n") if before_html.strip() else ""
+    return (f"{before}\nITS CURRENT VERSION, which this call replaces:\n"
             f"{current_html.strip()}\n\n{ask}\n\n")
 
 
@@ -930,12 +935,12 @@ class Runner:
         return (self.sources[i - 1].get("text") or "") if self.sources else ""
 
     def write(self, plan: dict, key: str, current_html: str = "", note: str = "",
-              redo: bool = False) -> dict:
+              redo: bool = False, before_html: str = "") -> dict:
         """One unit (with everything under it) → {key, raw, problems}."""
         from services.workspace.synthesis import OUTPUT_CAP, _strip_fences
         units = plan["units"]
         u = next(x for x in units if x["key"] == key)
-        extra = redo_extra(current_html, note) if redo else ""
+        extra = redo_extra(current_html, note, before_html) if redo else ""
         raw = _strip_fences(self.complete(self.prefix, write_note(u, units, plan["rules"], extra),
                                           OUTPUT_CAP))
         if not raw.strip():
@@ -1463,7 +1468,8 @@ async def solve_events(note_id: str, user_id: str, needs: dict[str, list[str]] |
 
 
 @privacy.reads_note
-def redo(note_id: str, user_id: str, key: str, current_html: str, note: str = "") -> dict:
+def redo(note_id: str, user_id: str, key: str, current_html: str, note: str = "",
+         before_html: str = "") -> dict:
     """Write one unit again; the version it replaces is kept for Back to old."""
     from datetime import datetime, timezone
     from core.config import settings
@@ -1478,7 +1484,8 @@ def redo(note_id: str, user_id: str, key: str, current_html: str, note: str = ""
     with usage_log.annotate(surface="workspace", job="skill", skill=SKILL, trigger="user",
                             note_id=note_id, user_id=user_id), \
          budget_guard.limit(settings.max_usd_per_run or None):
-        res = runner.write(plan, key, current_html=current_html, note=note, redo=True)
+        res = runner.write(plan, key, current_html=current_html, note=note, redo=True,
+                           before_html=before_html)
     row = next(r for r in rows if r["key"] == key)
     versions = list(row.get("versions") or [])[-4:] + [
         {"html": current_html, "at": datetime.now(timezone.utc).isoformat(), "note": note}]

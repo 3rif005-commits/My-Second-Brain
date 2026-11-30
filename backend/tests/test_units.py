@@ -763,3 +763,11 @@ def test_a_removed_part_gets_its_skeleton_back_in_its_place(monkeypatch):
     assert last_ex["after"] == "1"
     with pytest.raises(ValueError, match="not in this note's plan"):
         units.part_skeleton("n", "u", "9")
+
+
+def test_a_part_redone_alone_sees_the_parts_before_it():
+    # Live 2026-11-30: Exercise 01 (d) redone alone used zeta = 0.68; (c), above it, had 0.45.
+    extra = units.redo_extra("<h3>(d)</h3>", "", "<h3>(c) Damping ratio</h3><p>Answer: zeta = 0.45</p>")
+    assert "THE PARTS BEFORE IT" in extra and "zeta = 0.45" in extra
+    assert extra.index("THE PARTS BEFORE IT") < extra.index("ITS CURRENT VERSION")
+    assert "THE PARTS BEFORE IT" not in units.redo_extra("<h3>(a)</h3>", "")
