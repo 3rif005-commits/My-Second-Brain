@@ -493,7 +493,11 @@ def solve_op(args: dict, w: WorksheetTurn) -> tuple[dict, dict]:
     note = str(args.get("note") or "").strip()[:500]
     redo = u.get("state") not in ("planned", None)
     what = f"{'rewrite' if redo else 'write'} {u.get('title') or u['key']} in the note"
-    return ({"started": what, "status": "the note is writing it with the worksheet solver; "
-             "its answer and checks appear there"},
+    # "Done" while the solver was still writing (live 2026-11-30): the reply has
+    # to say it is under way, not finished — the status line shows when it is.
+    return ({"started": what, "status": "STARTED, NOT FINISHED: the note is writing it now with "
+             "the worksheet solver (about a minute); its answer and checks appear there",
+             "tell_the_student": "say it is being written now and shows in the note in a "
+             "moment — never 'done' or 'written', it isn't yet"},
             {"note_id": w.note_id, "key": u["key"], "note": note, "redo": redo,
              "summary": what[0].upper() + what[1:]})
