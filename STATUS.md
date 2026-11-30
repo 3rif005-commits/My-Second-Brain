@@ -22,8 +22,16 @@ its question in the sheet, mark it checked, Redo or Redo with a note (Keep / Bac
 line shows "N of M checked". The answer key is built from the bands. SKILL.md is unchanged.
 Design `docs/INTERACTIVE_NOTES_DESIGN.md`, plan + known limits
 `docs/plans/2026-11-24-units-phase1.md`. **Run migration 035 in Supabase, then push, then a
-live run on a real worksheet.** Phase 2 (AI check, refresh, Add as a question) and Phase 3
-(study guide) not started.
+live run on a real worksheet.** Phase 2 (AI check, refresh, Add as a question) done.
+
+**Phase 3, the study guide on the same loop (2026-11-30, `docs/plans/2026-11-29-guide-phase3.md`):**
+`/study-guide` maps the chapters into the note first (heading, grey "covers" line, pages);
+**Write all** writes one chapter per call into its heading; each chapter and section gets a mark,
+free checks (Overview box, page links, depth for its pages, every table and formula of its pages
+present — a missing one is also marked on its page in the viewer), Redo / Redo with a note,
+Keep / Back to old. Code `backend/services/workspace/guide_units.py`. On for every guide
+(`STUDY_GUIDE_LOOP_ALL`); M5 quality gate passed (median of 3, every floor met). `/study-guide quick`
+keeps the one-call guide.
 
 **Worksheet solver (2026-11-23, `backend/skills/solve-worksheet/`):** a workspace job
 (`/solve-worksheet` in the AI panel) that answers every question of an attached worksheet for

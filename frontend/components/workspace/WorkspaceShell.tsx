@@ -503,7 +503,7 @@ export function WorkspaceShell({ noteId }: WorkspaceShellProps) {
       withNote(noteId!, (r) => {
         const api = r.apply.current;
         if (!api) { respond("missing"); return; }
-        void api.fillUnit(fill.key, fill.html).then(respond, () => respond("missing"));
+        void api.fillUnit(fill.key, fill.html, fill.sourceIds).then(respond, () => respond("missing"));
       });
     }
     window.addEventListener(DRAFT_EVENT, onDraft);

@@ -1,0 +1,282 @@
+"""Phase 3: the study guide on the worksheet's engine (services/workspace/guide_units.py)."""
+from __future__ import annotations
+
+import pytest
+
+from services.workspace import chaptered, guide_units as g, skill_run, units
+
+SRC = [{"title": "Lecture 3", "kind": "pdf",
+        "text": "[page 1]\nIntro to damping\n[page 2]\nSecond order systems zeta omega\n"
+                "[page 3]\nStep response overshoot table\n[page 4]\nSettling time"}]
+OUTLINE = {"title": "Step response", "chapters": [
+    {"title": "Second-order systems", "covers": "damping and natural frequency",
+     "pages": {1: {1, 2}}},
+    {"title": "Step response", "covers": "overshoot, settling", "pages": {1: {3, 4}}},
+]}
+
+CHAPTER = """<h2>Second-order systems</h2>
+<div data-type="callout" data-callout-type="OVERVIEW"><details><summary>Overview</summary><p>x</p></details></div>
+<h3 data-anchor="1:p:1">Damping</h3>
+<details><summary><h5>Zeta</h5></summary><p>The damping ratio <span data-latex="\\zeta = \\frac{\\sigma}{\\omega_n}">z</span> sets the shape.</p></details>
+<h3 data-anchor="1:p:2">Natural frequency</h3>
+<p>Second order systems oscillate at omega n.</p>"""
+
+
+# ── map ──────────────────────────────────────────────────────────────────────
+
+def test_page_runs():
+    assert g.page_runs([5, 3, 4, 9]) == "3–5, 9"
+    assert g.page_runs([]) == ""
+
+
+def test_skeleton_has_every_chapter_with_its_key_covers_and_pages():
+    html = g.skeleton_html(OUTLINE, SRC)
+    assert '<h1 data-unit="">Step response</h1>' in html
+    assert '<h2 data-unit="1">Second-order systems</h2>' in html
+    assert '<h2 data-unit="2">Step response</h2>' in html
+    assert "damping and natural frequency" in html
+    assert "Lecture 3 p. 1–2" in html and "Lecture 3 p. 3–4" in html
+    assert html.count("Not written yet.") == 2
+
+
+def test_plan_rows_keep_pages_and_the_request():
+    rows = g.plan_rows("n", "u", OUTLINE, ["s1"], focus="focus on overshoot")
+    assert [r["key"] for r in rows] == ["", "1", "2"]
+    assert all(r["skill"] == "study-guide" for r in rows)
+    assert rows[0]["question"] == "focus on overshoot"
+    assert rows[1]["rules"] == [{"source": 1, "pages": [1, 2]}]
+    assert rows[2]["resource_id"] == "s1" and rows[2]["page"] == 3
+    outline, focus = g.outline_from_rows(rows)
+    assert focus == "focus on overshoot"
+    assert outline["chapters"][1]["pages"] == {1: {3, 4}}
+    assert [c["key"] for c in outline["chapters"]] == ["1", "2"]
+
+
+# ── a chapter lands ──────────────────────────────────────────────────────────
+
+def test_key_headings_tags_the_chapter_and_its_sections_in_order():
+    html, sections = g.key_headings(CHAPTER, "1")
+    assert '<h2 data-unit="1">' in html
+    assert 'data-unit="1.1"' in html and 'data-unit="1.2"' in html
+    assert [s["key"] for s in sections] == ["1.1", "1.2"]
+    assert sections[0] == {"key": "1.1", "title": "Damping", "source": 1, "page": 1}
+    assert "<h5>Zeta</h5>" in html              # concepts keep no key
+
+
+def test_key_headings_replaces_a_key_the_model_wrote():
+    html, _ = g.key_headings('<h2 data-unit="9">A</h2><h3 data-unit="x">B</h3>', "2")
+    assert html == '<h2 data-unit="2">A</h2><h3 data-unit="2.1">B</h3>'
+
+
+def test_section_pages_run_to_the_next_section():
+    secs = [{"source": 1, "page": 3}, {"source": 1, "page": 5}, {"source": None, "page": None}]
+    out = g.section_pages(secs, {1: {3, 4, 5, 6}})
+    assert out[0] == {1: {3, 4}}
+    assert out[1] == {1: {5, 6}}
+    assert out[2] == {1: {3, 4, 5, 6}}
+
+
+# ── checks ───────────────────────────────────────────────────────────────────
+
+def test_a_good_chapter_has_no_problems():
+    probs, missing = g.chapter_problems(CHAPTER, {1: {1, 2}}, SRC, [], ["s1"])
+    assert probs == [] and missing == []
+
+
+def test_no_overview_is_a_problem_for_a_chapter_not_a_section():
+    html = CHAPTER.split("</div>", 1)[1]
+    assert "no Overview box" in g.chapter_problems(html, {1: {1, 2}}, SRC, [], ["s1"])[0]
+    assert "no Overview box" not in g.chapter_problems(html, {1: {1, 2}}, SRC, [], ["s1"],
+                                                       section=True)[0]
+
+
+def test_a_table_on_the_chapters_pages_must_be_in_it():
+    table = {"resource_id": "s1", "page": 2, "element_type": "table",
+             "content": "| Overshoot | Settling | Peak |\n|---|---|---|\n| percent | seconds | amplitude |"}
+    probs, missing = g.chapter_problems(CHAPTER, {1: {1, 2}}, SRC, [table], ["s1"])
+    assert any("table on Lecture 3 p. 2" in p for p in probs)
+    assert missing == [{"resource_id": "s1", "page": 2, "text": "Overshoot", "what": "table"}]
+    # another chapter's page: not this chapter's business
+    other = {**table, "page": 4}
+    assert g.chapter_problems(CHAPTER, {1: {1, 2}}, SRC, [other], ["s1"]) == ([], [])
+    # the table written into the chapter
+    written = CHAPTER + "<table><tr><td>Overshoot</td><td>Settling</td><td>Peak</td></tr>" \
+                        "<tr><td>percent</td><td>seconds</td><td>amplitude</td></tr></table>"
+    assert g.chapter_problems(written, {1: {1, 2}}, SRC, [table], ["s1"])[1] == []
+
+
+def test_a_formula_is_found_through_its_latex_and_greek_letters():
+    formula = {"resource_id": "s1", "page": 1, "element_type": "formula",
+               "content": "ζ = σ / ωn"}
+    assert g.chapter_problems(CHAPTER, {1: {1, 2}}, SRC, [formula], ["s1"])[1] == []
+    absent = {**formula, "content": "Mp = exp(−π ζ / sqrt(1 − ζ²))"}
+    _, missing = g.chapter_problems(CHAPTER, {1: {1, 2}}, SRC, [absent], ["s1"])
+    assert missing and missing[0]["what"] == "formula"
+
+
+def test_a_thin_chapter_is_flagged_on_slide_like_pages():
+    long_src = [{"title": "L", "text": "[page 1]\n" + "word " * 200 + "\n[page 2]\n" + "word " * 200}]
+    probs, _ = g.chapter_problems(CHAPTER, {1: {1, 2}}, long_src, [], ["s1"])
+    assert any(p.startswith(g.THIN) for p in probs)
+
+
+# ── Write all, Redo, against a fake store ────────────────────────────────────
+
+class Table:
+    def __init__(self, store, name):
+        self.store, self.name, self.filters, self.op, self.payload = store, name, [], None, None
+
+    def delete(self):
+        self.op = "delete"
+        return self
+
+    def insert(self, rows):
+        self.op, self.payload = "insert", rows
+        return self
+
+    def eq(self, k, v):
+        self.filters.append((k, v))
+        return self
+
+    def execute(self):
+        rows = self.store.setdefault(self.name, [])
+        if self.op == "delete":
+            self.store[self.name] = [r for r in rows
+                                     if not all(r.get(k) == v for k, v in self.filters)]
+        elif self.op == "insert":
+            rows.extend(dict(r) for r in self.payload)
+        return type("R", (), {"data": []})()
+
+
+class DB:
+    def __init__(self):
+        self.store = {}
+
+    def table(self, name):
+        return Table(self.store, name)
+
+
+@pytest.fixture
+def env(monkeypatch):
+    db = DB()
+    db.store["note_units"] = g.plan_rows("n", "u", OUTLINE, ["s1"])
+    rows = db.store["note_units"]
+
+    def load(n, u):
+        return sorted(db.store["note_units"], key=lambda r: r["position"])
+
+    def update(n, u, key, fields):
+        for r in db.store["note_units"]:
+            if r["key"] == key:
+                r.update(fields)
+
+    monkeypatch.setattr(g, "_db", lambda: db)
+    monkeypatch.setattr(units, "load_rows", load)
+    monkeypatch.setattr(units, "update_unit", update)
+    monkeypatch.setattr(skill_run, "_blocks_for", lambda n: (SRC, ["s1"]))
+    monkeypatch.setattr(g, "load_elements", lambda ids: [])
+    monkeypatch.setattr(g, "estimate_write", lambda n, u: {"usd": 0.0})
+    calls = []
+
+    def write(n, outline, sources, user_id, has_figures, focus="", extra=""):
+        calls.append({"n": n, "extra": extra})
+        title = outline["chapters"][n - 1]["title"]
+        return CHAPTER.replace("Second-order systems", title), False
+
+    monkeypatch.setattr(chaptered, "_write_chapter", write)
+    return {"db": db, "rows": rows, "calls": calls}
+
+
+def test_write_all_lands_each_chapter_with_its_sections(env):
+    events = list(g.write_sync("n", "u"))
+    assert events[0]["type"] == "start" and events[0]["keys"] == ["1", "2"]
+    landed = [e for e in events if e["type"] == "unit"]
+    assert sorted(e["key"] for e in landed) == ["1", "2"]
+    assert all(e["source_ids"] == ["s1"] for e in landed)
+    one = next(e for e in landed if e["key"] == "1")
+    assert 'data-unit="1.1"' in one["html"] and 'data-unit="1.2"' in one["html"]
+    assert events[-1]["type"] == "done"
+    rows = {r["key"]: r for r in env["db"].store["note_units"]}
+    assert rows["1"]["state"] == "written" and rows["2"]["state"] == "written"
+    assert rows["1.1"]["parent_key"] == "1" and rows["1.1"]["title"] == "Damping"
+    assert rows["1.1"]["rules"] == [{"source": 1, "pages": [1]}]
+    assert rows["2.2"]["position"] == 2 * g.STEP + 2
+
+
+def test_units_solve_hands_a_guide_plan_to_the_guide(env):
+    events = list(units.solve_sync("n", "u"))
+    assert [e["type"] for e in events][0] == "start"
+    assert any(e["type"] == "unit" for e in events)
+
+
+def test_write_all_skips_written_chapters(env):
+    for r in env["db"].store["note_units"]:
+        if r["key"] == "1":
+            r["state"] = "written"
+    events = list(g.write_sync("n", "u"))
+    assert events[0]["keys"] == ["2"]
+    assert [c["n"] for c in env["calls"]] == [2]
+
+
+def test_redo_a_chapter_sends_its_current_version_and_waits_for_keep(env):
+    list(g.write_sync("n", "u"))
+    out = units.redo("n", "u", "1", "<h2>old chapter</h2>", "more examples")
+    assert "old chapter" in env["calls"][-1]["extra"]
+    assert "more examples" in env["calls"][-1]["extra"]
+    rows = {r["key"]: r for r in env["db"].store["note_units"]}
+    assert rows["1"]["pending"] is True
+    assert rows["1"]["versions"][-1]["html"] == "<h2>old chapter</h2>"
+    assert 'data-unit="1.1"' in out["html"]
+
+
+def test_redo_a_section_writes_only_it(env, monkeypatch):
+    list(g.write_sync("n", "u"))
+    seen = {}
+
+    def section(outline, n, title, pages, sources, user_id, focus, extra):
+        seen.update(n=n, title=title, pages=pages)
+        return '<h3 data-anchor="1:p:1">Damping, again</h3><p>new words about zeta</p>', False
+
+    monkeypatch.setattr(g, "_write_section", section)
+    out = units.redo("n", "u", "1.1", "<h3>Damping</h3>", "")
+    assert seen == {"n": 1, "title": "Damping", "pages": {1: {1}}}
+    assert out["html"].startswith('<h3 data-anchor="1:p:1" data-unit="1.1">')
+    rows = {r["key"]: r for r in env["db"].store["note_units"]}
+    assert rows["1.1"]["pending"] is True and rows["1.1"]["title"] == "Damping, again"
+    assert rows["1.2"]["title"] == "Natural frequency"        # its neighbour untouched
+
+
+def test_rebind_after_back_rebuilds_the_sections(env):
+    list(g.write_sync("n", "u"))
+    keys = g.rebind("n", "u", "1", "<h2>A</h2><h3>Only one</h3><h5>c</h5>")
+    assert keys == ["1", "1.1", None]
+    rows = [r for r in env["db"].store["note_units"] if r["parent_key"] == "1"]
+    assert [r["title"] for r in rows] == ["Only one"]
+
+
+def test_worksheet_only_actions_refuse_a_guide(env):
+    with pytest.raises(ValueError, match="study guide"):
+        units.not_for_a_guide("n", "u")
+
+
+# ── when the loop is used ────────────────────────────────────────────────────
+
+def test_guide_map_gate(monkeypatch):
+    monkeypatch.setattr(g, "map_result", lambda n, u, f: {"kind": "units", "html": "x"})
+    monkeypatch.setattr(g, "estimate_write", lambda n, u: {"usd": 0.0})
+    monkeypatch.setattr(units, "load_rows", lambda n, u: [])
+    monkeypatch.setattr(skill_run.settings, "study_guide_loop_all", False)
+    assert skill_run._guide_map("n", "u", 3, None, "chapters", "") is not None
+    assert skill_run._guide_map("n", "u", 1, None, "single", "") is None
+    assert skill_run._guide_map("n", "u", 3, "single", "single", "") is None
+    monkeypatch.setattr(skill_run.settings, "study_guide_loop_all", True)
+    assert skill_run._guide_map("n", "u", 1, None, "single", "") is not None
+    # a worksheet plan in the note: the guide is written in one call
+    monkeypatch.setattr(units, "load_rows", lambda n, u: [{"key": "", "skill": "solve-worksheet"}])
+    assert skill_run._guide_map("n", "u", 3, None, "chapters", "") is None
+
+
+def test_the_chat_is_told_a_guide_map_is_not_written_yet():
+    from services.agent.engine import units_job_reply
+    told = units_job_reply({"kind": "units", "guide": True, "found": {"chapters": 4}}, can_solve=False)
+    assert "4 chapters" in told and "Write all" in told and "Nothing is written yet" in told

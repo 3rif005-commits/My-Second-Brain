@@ -14,6 +14,8 @@ export type UnitState = "planned" | "written" | "checked" | "flagged";
 
 export interface Unit {
   key: string;
+  /** "solve-worksheet" or "study-guide" (Phase 3: a guide's chapters and sections). */
+  skill?: string;
   parent_key: string | null;
   depth: number;
   label: string;
@@ -23,7 +25,8 @@ export interface Unit {
   page: number | null;
   kind: string;
   rules: unknown[];
-  /** What the answer must show ("K-map F1", "circuit"); the note's "Needs:" line. */
+  /** What the answer must show ("K-map F1", "circuit"); the note's "Needs:" line.
+   *  A guide chapter keeps here what its coverage check found missing (GuideMissing). */
   needs?: string[];
   importance: string;
   state: UnitState;
@@ -36,8 +39,21 @@ export interface Unit {
   versions?: unknown[];
 }
 
-/** A part of the page to put into the note: an exercise, "overview" or "revision". */
-export interface UnitFill { noteId: string; key: string; html: string }
+/** A part of the page to put into the note: an exercise, "overview" or "revision".
+ *  `sourceIds` index the page links (data-anchor) of a guide chapter. */
+export interface UnitFill { noteId: string; key: string; html: string; sourceIds?: string[] }
+
+export const GUIDE = "study-guide";
+/** Is this note's plan a study guide's (chapters and sections) rather than a worksheet's? */
+export const isGuidePlan = (units: Unit[]): boolean => units.some((u) => u.skill === GUIDE);
+/** A table or formula of a chapter's pages its coverage check did not find in it. */
+export interface GuideMissing { resource_id: string; page: number; text: string; what: "table" | "formula" }
+export function guideMissing(u: Unit): GuideMissing[] {
+  if (u.skill !== GUIDE) return [];
+  return ((u.needs ?? []) as unknown[]).filter((x): x is GuideMissing =>
+    !!x && typeof x === "object" && typeof (x as GuideMissing).resource_id === "string"
+    && typeof (x as GuideMissing).page === "number");
+}
 export type FillOutcome = "filled" | "edited" | "missing";
 export const UNIT_EVENT = "note-unit";
 
@@ -96,6 +112,8 @@ export function bindUnits(blocks: AnyBlock[], keys: (string | null)[]): { key: s
 // ---- what a unit looks like now ------------------------------------------------
 
 export const NOT_SOLVED = "Not solved yet.";
+/** A guide chapter's skeleton line (guide_units.NOT_WRITTEN). */
+export const NOT_WRITTEN = "Not written yet.";
 
 const inlineText = (b: AnyBlock): string =>
   Array.isArray(b?.content)
@@ -105,6 +123,11 @@ const inlineText = (b: AnyBlock): string =>
 /** Is this unit still the skeleton (headings, grey question lines and
  *  "Not solved yet.")? Only then may a written answer replace it: anything
  *  else is the user's work. */
+/** A guide chapter's blocks (its heading and the blocks under it): still the skeleton? */
+export function isUntouchedSection(blocks: AnyBlock[]): boolean {
+  return blocks.length > 0 && blocks.every((b) => isUntouchedSkeleton(b));
+}
+
 export function isUntouchedSkeleton(block: AnyBlock): boolean {
   const ok = (b: AnyBlock): boolean => {
     if (b?.type === "heading") return (b.children ?? []).every(ok);
@@ -114,7 +137,8 @@ export function isUntouchedSkeleton(block: AnyBlock): boolean {
       c?.type !== "text" || c.styles?.textColor === "gray" || !c.text?.trim());
     // The "Needs:" line is meant to be edited before solving.
     const needsLine = text.startsWith(NEEDS_LABEL);
-    return (text === NOT_SOLVED || text === "" || grey || needsLine) && (b.children ?? []).length === 0;
+    return (text === NOT_SOLVED || text === NOT_WRITTEN || text === "" || grey || needsLine)
+      && (b.children ?? []).length === 0;
   };
   return ok(block);
 }
@@ -140,12 +164,17 @@ export interface Progress { total: number; checked: number; toLook: number; writ
 export function progress(units: Unit[]): Progress {
   const leaves = leafUnits(units).sort((a, b) => a.position - b.position);
   const look = (u: Unit) => u.state === "flagged" || u.pending;
+  // A guide chapter has checks of its own (Overview, coverage) and a Redo of its
+  // own, above its sections: it counts as one more to look at when it has either.
+  const chapters = units.filter((u) => u.skill === GUIDE && isPart(u) && childrenOf(units, u.key).length > 0
+    && look(u)).sort((a, b) => a.position - b.position);
+  const toLook = [...chapters, ...leaves.filter(look)].sort((a, b) => a.position - b.position);
   return {
     total: leaves.length,
     checked: leaves.filter((u) => u.state === "checked").length,
-    toLook: leaves.filter(look).length,
+    toLook: toLook.length,
     written: leaves.filter((u) => u.state !== "planned").length,
-    next: leaves.find(look) ?? leaves.find((u) => u.state === "written") ?? null,
+    next: toLook[0] ?? leaves.find((u) => u.state === "written") ?? null,
   };
 }
 
@@ -170,7 +199,10 @@ export function markOf(unit: Unit, units: Unit[]): { kind: MarkKind; problems: s
 export function unitPassages(units: Unit[]): Passage[] {
   return units
     .filter((u) => isPart(u) && u.quote && u.resource_id && u.page)
-    .map((u) => ({ resourceId: u.resource_id!, page: u.page!, text: u.quote.replace(/\s+/g, " ").trim() }));
+    .map((u) => ({ resourceId: u.resource_id!, page: u.page!, text: u.quote.replace(/\s+/g, " ").trim() }))
+    // A guide's: each table or formula its chapter left out, marked on its page (Phase 3).
+    .concat(units.flatMap(guideMissing).filter((m) => m.text.trim())
+      .map((m) => ({ resourceId: m.resource_id, page: m.page, text: m.text.replace(/\s+/g, " ").trim() })));
 }
 
 // ---- talking to the backend ----------------------------------------------------
@@ -256,8 +288,14 @@ export const unitsApi = {
       await fetch(`${base(noteId)}/rule`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
       })),
+  /** A guide chapter put back by Back to old: its sections again → every heading's key. */
+  rebind: async (noteId: string, key: string, html: string) =>
+    json<{ keys: (string | null)[] }>(await fetch(`${base(noteId)}/${encodeURIComponent(key)}/rebind`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ html }),
+    })),
   redo: async (noteId: string, key: string, currentHtml: string, note: string, beforeHtml = "") =>
-    json<{ key: string; html: string; problems: Record<string, string[]>; usd: number | null }>(
+    json<{ key: string; html: string; problems: Record<string, string[]>; usd: number | null;
+           source_ids?: string[] }>(
       await fetch(`${base(noteId)}/${encodeURIComponent(key)}/redo`, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ current_html: currentHtml, note, before_html: beforeHtml }),
@@ -265,8 +303,8 @@ export const unitsApi = {
 };
 
 export type SolveEvent =
-  | { type: "start"; keys: string[] }
-  | { type: "unit"; key: string; html: string; problems: Record<string, string[]> }
+  | { type: "start"; keys: string[]; source_ids?: string[] }
+  | { type: "unit"; key: string; html: string; problems: Record<string, string[]>; source_ids?: string[] }
   | { type: "unit_error"; key: string; content: string }
   | { type: "finishing" }
   | { type: "finish"; overview: string; revision: string }
@@ -322,7 +360,7 @@ export async function solveAll(noteId: string,
       if (ev.type === "start") {
         step((s) => ({ ...s, total: ev.keys.length }));
       } else if (ev.type === "unit") {
-        const out = await offerUnit({ noteId, key: ev.key, html: ev.html });
+        const out = await offerUnit({ noteId, key: ev.key, html: ev.html, sourceIds: ev.source_ids });
         step((s) => ({
           ...s, done: s.done + 1,
           edited: out === "edited" ? [...s.edited, name(ev.key)] : s.edited,

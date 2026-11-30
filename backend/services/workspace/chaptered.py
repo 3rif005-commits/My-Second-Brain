@@ -125,7 +125,9 @@ def _checked(data: dict, sources: list[dict]) -> dict | None:
 
 
 def _write_chapter(n: int, outline: dict, sources: list[dict], user_id: str,
-                   has_figures: bool, focus: str = "") -> tuple[str, bool]:
+                   has_figures: bool, focus: str = "", extra: str = "") -> tuple[str, bool]:
+    """One chapter's HTML (no <h1>) and whether it was cut off. `extra` follows the
+    engine note: a Redo's current version and the student's words (Phase 3)."""
     from prompts.note_synthesis import build_note_synthesis_prompt
     from services.ai.client import last_call_truncated
     from services.ai.router import complete_with_fallback
@@ -140,7 +142,7 @@ def _write_chapter(n: int, outline: dict, sources: list[dict], user_id: str,
     from services.workspace.skill_run import _focused
     prompt = _focused(build_note_synthesis_prompt(subset, has_figures=has_figures)
                       + CHAPTER_NOTE.format(outline=listing, n=n, title=ch["title"],
-                                            covers=ch["covers"]), focus)
+                                            covers=ch["covers"]) + extra, focus)
     html = _strip_fences(complete_with_fallback(
         "summarize_text", user_id, synthesis_messages(prompt),
         max_tokens=OUTPUT_CAP, validate=_looks_like_a_chapter))

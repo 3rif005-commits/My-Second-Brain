@@ -187,6 +187,13 @@ export interface BlockEditorHandle {
   replaceSectionWithHtml: (headingId: string, html: string) => Promise<AnyBlock[]>;
   /** The editor's HTML of a block and its children. */
   blockHtml: (blockId: string) => Promise<string>;
+  /** A heading's section: it and the top-level blocks under it, up to the next
+   *  heading of its level or higher (a study guide's chapter or section). */
+  sectionBlocks: (headingId: string) => AnyBlock[];
+  /** The editor's HTML of a heading's section. */
+  sectionHtml: (headingId: string) => Promise<string>;
+  /** Put these blocks in place of a heading's section (Back to old); save; → what landed. */
+  replaceSectionWithBlocks: (headingId: string, blocks: AnyBlock[]) => AnyBlock[];
   // ── the chat's changes to the note (lib/noteOps.ts) ──
   /** Parse HTML and put it before a block (the note's start); save; returns what landed. */
   insertHtmlBefore: (blockId: string, html: string) => Promise<AnyBlock[]>;
@@ -659,6 +666,35 @@ export const BlockEditor = forwardRef<BlockEditorHandle, BlockEditorProps>(
       async blockHtml(blockId: string) {
         const b = editor.getBlock(blockId);
         return b ? await editor.blocksToHTMLLossy([b]) : "";
+      },
+      sectionBlocks(headingId: string) {
+        const doc = editor.document as AnyBlock[];
+        const at = doc.findIndex((b) => b.id === headingId);
+        if (at < 0) return [];
+        const level = doc[at].props?.level ?? 1;
+        let end = at + 1;
+        while (end < doc.length && !(doc[end].type === "heading" && (doc[end].props?.level ?? 1) <= level)) end++;
+        return doc.slice(at, end);
+      },
+      async sectionHtml(headingId: string) {
+        const doc = editor.document as AnyBlock[];
+        const at = doc.findIndex((b) => b.id === headingId);
+        if (at < 0) return "";
+        const level = doc[at].props?.level ?? 1;
+        let end = at + 1;
+        while (end < doc.length && !(doc[end].type === "heading" && (doc[end].props?.level ?? 1) <= level)) end++;
+        return await editor.blocksToHTMLLossy(doc.slice(at, end));
+      },
+      replaceSectionWithBlocks(headingId: string, blocks: AnyBlock[]) {
+        const doc = editor.document as AnyBlock[];
+        const at = doc.findIndex((b) => b.id === headingId);
+        if (at < 0 || !blocks.length) return [];
+        const level = doc[at].props?.level ?? 1;
+        let end = at + 1;
+        while (end < doc.length && !(doc[end].type === "heading" && (doc[end].props?.level ?? 1) <= level)) end++;
+        const { insertedBlocks } = editor.replaceBlocks(doc.slice(at, end).map((b) => b.id), blocks) as { insertedBlocks: AnyBlock[] };
+        saveNow();
+        return insertedBlocks;
       },
     }));
 

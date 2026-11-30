@@ -15,7 +15,7 @@ import {
 import { extractEmbeddedBlocks, restoreEmbeddedBlocks } from "@/lib/embeddedBlocks";
 import {
   bindUnits, headingBlocks, isUntouchedSkeleton, markOf, needsOf, progress, readDraftUnits, unitPassages,
-  type Unit,
+  type Unit, guideMissing, isGuidePlan, isUntouchedSection,
   ruleBoxes, hasPlan, onPlansChange, setHasPlan,
 } from "./units";
 
@@ -198,5 +198,80 @@ describe("which open notes have a worksheet plan", () => {
     expect(hasPlan("n1")).toBe(false);
     expect(heard).toBe(2);
     off();
+  });
+});
+
+
+// ---- Phase 3: a study guide's chapters (backend services/workspace/guide_units.py) ----
+
+const GREY = '<span data-style-type="textColor" data-value="gray">';
+const GUIDE_SKELETON = `<h1 data-unit="">Step response</h1>
+<h2 data-unit="1">Second-order systems</h2>
+<p>${GREY}damping and natural frequency</span></p>
+<p>${GREY}Lecture 3 p. 1–2</span></p>
+<p><em>Not written yet.</em></p>
+<h2 data-unit="2">Step response</h2>
+<p>${GREY}overshoot, settling</span></p>
+<p><em>Not written yet.</em></p>`;
+
+const GUIDE_CHAPTER = `<h2 data-unit="1">Second-order systems</h2>
+<div data-type="callout" data-callout-type="OVERVIEW"><details><summary>Overview</summary><p>What this chapter covers.</p></details></div>
+<h3 data-anchor="1:p:1" data-unit="1.1">Damping</h3>
+<details><summary><h5>Zeta</h5></summary><p>The damping ratio sets the shape.</p></details>
+<h3 data-anchor="1:p:2" data-unit="1.2">Natural frequency</h3>
+<p>They oscillate at omega n.</p>`;
+
+const gu = (over: Partial<Unit>): Unit => ({
+  key: "1", skill: "study-guide", parent_key: "", depth: 2, label: "", title: "Ch", question: "", quote: "",
+  page: 1, kind: "chapter", rules: [], needs: [], importance: "", state: "planned", problems: [],
+  block_id: null, pending: false, resource_id: "s1", position: 1000, ...over,
+});
+
+describe("a study guide's chapters", () => {
+  it("the skeleton's title and chapters are pinned by key", async () => {
+    const blocks = await parseDraft(GUIDE_SKELETON);
+    const pairs = bindUnits(blocks, readDraftUnits(GUIDE_SKELETON));
+    expect(pairs.map((p) => p.key)).toEqual(["", "1", "2"]);
+  });
+
+  it("a chapter's skeleton section counts as untouched; a written line does not", async () => {
+    const blocks = await parseDraft(GUIDE_SKELETON);
+    const at = blocks.findIndex((b: AnyBlock) => b.type === "heading" && b.props?.level === 2);
+    const next = blocks.findIndex((b: AnyBlock, i: number) => i > at && b.type === "heading");
+    const section = blocks.slice(at, next);
+    expect(section.length).toBe(4);
+    expect(isUntouchedSection(section)).toBe(true);
+    const edited = [...section, { type: "paragraph", content: [{ type: "text", text: "my own note", styles: {} }], children: [] }];
+    expect(isUntouchedSection(edited)).toBe(false);
+  });
+
+  it("a written chapter's sections are pinned; its concepts carry no key", async () => {
+    const blocks = await parseDraft(GUIDE_CHAPTER);
+    const keys = readDraftUnits(GUIDE_CHAPTER);
+    expect(headingBlocks(blocks).length).toBe(keys.length);
+    expect(bindUnits(blocks, keys).map((p) => p.key)).toEqual(["1", "1.1", "1.2"]);
+  });
+
+  it("progress counts chapters, and a flagged chapter is one to look at", () => {
+    const units = [
+      gu({ key: "", parent_key: null, depth: 1, kind: "guide", position: 0 }),
+      gu({ key: "1", state: "flagged", problems: ["no Overview box"] }),
+      gu({ key: "1.1", parent_key: "1", depth: 3, kind: "section", state: "written", position: 1001 }),
+      gu({ key: "2", position: 2000 }),
+    ];
+    expect(isGuidePlan(units)).toBe(true);
+    const p = progress(units);
+    expect(p.toLook).toBe(1);
+    expect(p.next?.key).toBe("1");
+  });
+
+  it("what a chapter left out is marked on its page in the viewer", () => {
+    const u = gu({ state: "flagged", needs: [
+      { resource_id: "s1", page: 2, text: "Overshoot", what: "table" },
+    ] as unknown as string[] });
+    expect(guideMissing(u)).toHaveLength(1);
+    expect(unitPassages([u])).toEqual([{ resourceId: "s1", page: 2, text: "Overshoot" }]);
+    // a worksheet's Needs line is not a guide's
+    expect(guideMissing({ ...u, skill: "solve-worksheet", needs: ["K-map F1"] })).toEqual([]);
   });
 });

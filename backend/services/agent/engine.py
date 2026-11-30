@@ -305,6 +305,12 @@ def units_job_reply(result: dict, *, can_solve: bool) -> str:
     rest writes the new ones" named a button that wasn't on the card (live
     2026-11-29), and the student was sent looking for it."""
     f = result.get("found") or {}
+    if result.get("guide"):
+        # A study guide's chapter map (Phase 3): nothing is written yet.
+        return (f"The study guide's chapter plan is now in the note ({f.get('chapters', 0)} "
+                "chapters, each with what it covers and its pages). Nothing is written yet: the "
+                "student checks the split, then clicks Write all at the top of the note (or on the "
+                "card). Don't write the guide yourself; say this in one or two sentences.")
     x = result.get("extended")
     if x is not None and x.get("added"):
         keys = [str(k) for k in (x.get("keys") or [])]
@@ -636,7 +642,9 @@ async def _routed_turn(request: AgentRequest, user_id: str,
             plan_rows = _units.load_rows(workspace_note, user_id)
         except Exception:                          # noqa: BLE001 (no table, offline)
             plan_rows = []
-        if any(r.get("parent_key") == "" for r in plan_rows):
+        # A study guide's plan is not a worksheet: the chat's worksheet tools don't apply.
+        if any(r.get("parent_key") == "" for r in plan_rows) and \
+                not any(r.get("skill") == "study-guide" for r in plan_rows):
             worksheet_turn = note_tools.WorksheetTurn(workspace_note, plan_rows)
     if workspace_note:
         # Each passage only if the note it belongs to may go on this route.

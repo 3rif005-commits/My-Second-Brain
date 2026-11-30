@@ -225,7 +225,8 @@ def self_test() -> int:
     return 0 if same.ok and not thin.ok else 1
 
 
-def generate(model: str | None = None, cache: bool = False) -> tuple[str, bool, dict]:
+def generate(model: str | None = None, cache: bool = False,
+             chapters: bool = False) -> tuple[str, bool, dict]:
     """One guide from the Lecture 10 slides through the app's own path: the
     study-guide prompt as it is on disk right now, the provider chain, the
     32K cap. Returns (html, truncated, cost row)."""
@@ -240,6 +241,23 @@ def generate(model: str | None = None, cache: bool = False) -> tuple[str, bool, 
                "text": SOURCE.read_text(encoding="utf-8")}]
     prompt = build_note_synthesis_prompt(blocks, has_figures=False)
     mark = len(usage_log.RECENT)
+    if chapters:
+        # Phase 3 (M5): the guide the note's loop writes — the chapter plan, then
+        # one call per chapter with the prompt unchanged, joined under one title.
+        from services.workspace.chaptered import synthesize_chaptered
+        with usage_log.annotate(surface="eval", job="synthesis", trigger="eval",
+                                user_id=None, eval_case="quality-guard",
+                                eval_config="quality-guard-chapters"):
+            done = synthesize_chaptered(blocks, "")
+        if done is None:
+            raise SystemExit("the chapter plan did not split this lecture")
+        rows = list(usage_log.RECENT)[mark:]
+        spent = [r["estimated_usd"] for r in rows if r.get("estimated_usd") is not None]
+        row = {**(rows[-1] if rows else {}), "estimated_usd": sum(spent) if spent else None,
+               "input_tokens": sum(r.get("input_tokens") or 0 for r in rows),
+               "output_tokens": sum(r.get("output_tokens") or 0 for r in rows),
+               "calls": len(rows)}
+        return done[0], done[1], row
     with usage_log.annotate(surface="eval", job="synthesis", trigger="eval",
                             user_id=None, eval_case="quality-guard",
                             eval_config="quality-guard"):
@@ -260,6 +278,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="write --runs guides now — PAID, about $0.055 each on Haiku 4.5")
     ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--model", help="model id override for --generate")
+    ap.add_argument("--chapters", action="store_true",
+                    help="write each guide chapter by chapter, as the note's loop does (Phase 3)")
     ap.add_argument("--cache", action="store_true",
                     help="send the fixed instructions as a cached prefix (E3)")
     args = ap.parse_args(argv)
@@ -278,7 +298,7 @@ def main(argv: list[str] | None = None) -> int:
         REPORTS.mkdir(exist_ok=True)
         spent = 0.0
         for i in range(args.runs):
-            html, cut, row = generate(args.model, cache=args.cache)
+            html, cut, row = generate(args.model, cache=args.cache, chapters=args.chapters)
             out = REPORTS / f"quality-guard-{time.strftime('%Y%m%d-%H%M%S')}.html"
             out.write_text(html, encoding="utf-8")
             usd = row.get("estimated_usd")

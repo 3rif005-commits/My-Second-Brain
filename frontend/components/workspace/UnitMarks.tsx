@@ -12,7 +12,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronRight, ExternalLink, Loader2, RefreshCw, RotateCcw, ShieldCheck, Sparkles, Undo2 } from "lucide-react";
 import {
-  answersUnder, checkSummary, childrenOf, markOf, progress, ruleBoxes,
+  GUIDE, answersUnder, checkSummary, guideMissing, childrenOf, markOf, progress, ruleBoxes,
   type CheckResult, type MarkKind, type SolveProgress, type Unit,
 } from "@/lib/units";
 import katex from "katex";
@@ -43,12 +43,15 @@ const GLYPH: Record<MarkKind, { text: string; cls: string; label: string }> = {
 };
 
 const PRESETS = ["More steps", "Shorter", "Use the course's notation"];
+const GUIDE_PRESETS = ["More examples", "Shorter", "Put the page's table in"];
 
 const btn = "inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-[12px] hover:bg-surface-hover disabled:opacity-50";
 
-export function UnitProgressLine({ units, onNext, onSolve, solving, onCheckAll, checkingAll, checkNote,
+export function UnitProgressLine({ units, guide = false, onNext, onSolve, solving, onCheckAll, checkingAll, checkNote,
   sheetMissing, onWriteSheet, writingSheet }: {
   units: Unit[]; onNext: (u: Unit) => void;
+  /** A study guide's plan (chapters, then sections): "Write all", no AI check. */
+  guide?: boolean;
   /** Solve all from the note itself: the AI panel's card is gone after a reload. */
   onSolve?: () => void;
   solving?: SolveProgress;
@@ -68,26 +71,35 @@ export function UnitProgressLine({ units, onNext, onSolve, solving, onCheckAll, 
     return (
       <div className="mb-2 text-[12px] text-ink-secondary" data-testid="unit-progress">
         <Loader2 size={12} className="mr-1 inline animate-spin" />
-        {solving.finishing ? "Writing the revision sheet…" : `Solving… ${solving.done} of ${solving.total || "…"} exercises`}
+        {guide ? `Writing… ${solving.done} of ${solving.total || "…"} chapters`
+          : solving.finishing ? "Writing the revision sheet…" : `Solving… ${solving.done} of ${solving.total || "…"} exercises`}
       </div>
     );
   }
-  const parts = [p.written < p.total ? `${p.written} of ${p.total} written` : null,
-    `${p.checked} of ${p.total} checked`, p.toLook ? `${p.toLook} to look at` : null].filter(Boolean);
+  // A guide counts chapters written: its sections only exist once their chapter is.
+  const chapters = units.filter((u) => u.parent_key === "");
+  const chaptersWritten = chapters.filter((u) => u.state !== "planned").length;
+  const unwritten = guide ? chaptersWritten < chapters.length : p.written < p.total;
+  const parts = (guide
+    ? [unwritten ? `${chaptersWritten} of ${chapters.length} chapters written` : null,
+      chaptersWritten ? `${p.checked} of ${p.total} sections checked` : null]
+    : [p.written < p.total ? `${p.written} of ${p.total} written` : null, `${p.checked} of ${p.total} checked`])
+    .concat(p.toLook ? [`${p.toLook} to look at`] : []).filter(Boolean);
   return (
     <div className="mb-2 flex flex-wrap items-center gap-2 text-[12px] text-ink-secondary" data-testid="unit-progress">
       <span>{parts.join(" · ")}</span>
-      {p.written < p.total && onSolve && (
+      {unwritten && onSolve && (
         <button type="button" onClick={onSolve}
           className="inline-flex h-6 items-center gap-1 rounded-md bg-accent-600 px-2 text-white hover:bg-accent-500">
-          <Sparkles size={11} /> {p.written ? "Solve the rest" : "Solve all"}
+          <Sparkles size={11} /> {guide ? (chaptersWritten ? "Write the rest" : "Write all")
+            : p.written ? "Solve the rest" : "Solve all"}
         </button>
       )}
       {solving && !solving.running && [...solving.edited.map((e) => `${e}: kept your edits (Redo it for the AI's version)`),
         ...solving.errors].map((e) => (
         <span key={e} className="w-full text-amber-700 dark:text-amber-300">{e}</span>
       ))}
-      {p.written > 0 && onCheckAll && (
+      {p.written > 0 && onCheckAll && !guide && (
         <button type="button" onClick={onCheckAll} disabled={checkingAll}
           title="A second, blind solve of every answer, compared with the note. It only flags."
           className="inline-flex h-6 items-center gap-1 rounded-md px-2 ring-1 ring-border hover:bg-surface-hover disabled:opacity-60">
@@ -212,6 +224,9 @@ function UnitMenu({ u, api, problems, isLeaf, sourceTitle, onOpenSource, onClose
     { a: Unit; r: CheckResult }[];
   // A difference the check just found is listed with its verdict below, not twice.
   const shownProblems = verdicts.length ? problems.filter((p) => !p.startsWith(AI_CHECK)) : problems;
+  // A guide's chapter or section: written, not solved; checked by code only (Phase 3).
+  const guide = u.skill === GUIDE;
+  const missing = guideMissing(u);
 
   async function check() {
     setError(null);
@@ -242,6 +257,16 @@ function UnitMenu({ u, api, problems, isLeaf, sourceTitle, onOpenSource, onClose
           {shownProblems.map((p) => <li key={p}>• <MathText text={p} /></li>)}
         </ul>
       )}
+      {missing.length > 0 && (
+        <div className="mb-1.5 flex flex-wrap gap-1">
+          {missing.slice(0, 6).map((m, i) => (
+            <button key={`${m.resource_id}-${m.page}-${i}`} type="button" className={`${btn} ring-1 ring-border`}
+              title={`Open the page: its ${m.what} is marked there`} onClick={() => onOpenSource(m.resource_id, m.page)}>
+              <ExternalLink size={12} /> {m.what} · p.{m.page}
+            </button>
+          ))}
+        </div>
+      )}
       {u.resource_id && u.page && (
         <button type="button" className={btn} onClick={() => onOpenSource(u.resource_id!, u.page!)}>
           <ExternalLink size={12} /> {sourceTitle(u.resource_id)} · p.{u.page}
@@ -261,14 +286,14 @@ function UnitMenu({ u, api, problems, isLeaf, sourceTitle, onOpenSource, onClose
           </button>
         )}
         <button type="button" className={btn} disabled={busy} onClick={() => void redo("")}>
-          <RotateCcw size={12} /> {u.state === "planned" ? "Solve" : "Redo"}
+          <RotateCcw size={12} /> {u.state === "planned" ? (guide ? "Write" : "Solve") : "Redo"}
         </button>
         {u.state !== "planned" && (
           <button type="button" className={btn} disabled={busy} onClick={() => setAsking((a) => !a)}>
             Redo with a note…
           </button>
         )}
-        {u.state !== "planned" && (
+        {u.state !== "planned" && !guide && (
           <button type="button" className={btn} disabled={busy || checking} onClick={() => void check()}
             title="A second, blind solve compared with the answer in the note. It only flags.">
             <ShieldCheck size={12} /> Check with AI
@@ -301,13 +326,14 @@ function UnitMenu({ u, api, problems, isLeaf, sourceTitle, onOpenSource, onClose
       {asking && (
         <div className="mt-1.5 space-y-1.5">
           <div className="flex flex-wrap gap-1">
-            {PRESETS.map((p) => (
+            {(guide ? GUIDE_PRESETS : PRESETS).map((p) => (
               <button key={p} type="button" className={`${btn} ring-1 ring-border`} disabled={busy}
                 onClick={() => void redo(p)}>{p}</button>
             ))}
           </div>
           <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={2} autoFocus
-            placeholder="What should change? e.g. use Gauss's law as in the course"
+            placeholder={guide ? "What should change? e.g. derive it step by step, as on the slide"
+              : "What should change? e.g. use Gauss's law as in the course"}
             className="w-full resize-none rounded-md border border-border bg-transparent px-2 py-1 text-[12.5px] outline-none" />
           <button type="button" className={`${btn} ring-1 ring-border`} disabled={busy || !note.trim()}
             onClick={() => void redo(note.trim())}>Redo with this note</button>

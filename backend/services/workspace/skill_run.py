@@ -396,6 +396,11 @@ def produce_skill_result(note_id: str, user_id: str, name: str,
             from services.workspace.guide_check import check_guide
             chosen, focus = split_method(focus)
             method = synthesis.resolve_method(len(blocks), chosen)
+            mapped = _guide_map(note_id, user_id, len(blocks), chosen, method, focus)
+            if mapped is not None:
+                # Map → Write → Check → Fix (Phase 3): the chapters are in the note;
+                # Write all writes them, one call each.
+                return _units_result(mapped, name, source_ids, usage_log.RECENT, mark)
             budget_guard.check(synthesis.estimate_synthesis(note_id, user_id, method)["usd"],
                                what="Writing the study guide")
             prompt = _focused(build_note_synthesis_prompt(blocks), focus)
@@ -445,6 +450,36 @@ def produce_skill_result(note_id: str, user_id: str, name: str,
             "output_tokens": sum(r.get("output_tokens") or 0 for r in rows),
             "usd": round(sum(spent), 4) if spent else None}
 
+
+
+def _guide_map(note_id: str, user_id: str, n_sources: int, chosen: str | None,
+               method: str, focus: str) -> dict | None:
+    """A study guide's chapter map saved as the note's units, or None to write
+    it in one call as before: "/study-guide quick", a note that already has a
+    worksheet plan (one plan per note), or a plan that did not split."""
+    from services.workspace import guide_units, units
+    if chosen == "single" or not (method == "chapters" or settings.study_guide_loop_all):
+        return None
+    try:
+        rows = units.load_rows(note_id, user_id)
+    except Exception:                               # noqa: BLE001 (no table yet)
+        return None
+    if rows and not guide_units.is_guide(rows):
+        return None
+    budget_guard.check(guide_units.estimate_write(note_id, user_id)["usd"],
+                       what="Writing the study guide")
+    return guide_units.map_result(note_id, user_id, focus)
+
+
+def _units_result(mapped: dict, name: str, source_ids: list[str], recent, mark: int) -> dict:
+    rows = list(recent)[mark:]
+    spent = [r["estimated_usd"] for r in rows if r.get("estimated_usd") is not None]
+    return {**{k: mapped[k] for k in ("kind", "guide", "units", "found", "solve") if k in mapped},
+            "skill": name, "title": job_title(name), "html": mapped["html"],
+            "source_ids": source_ids, "truncated": False, "method": "chapters", "check": None,
+            "input_tokens": sum(r.get("input_tokens") or 0 for r in rows),
+            "output_tokens": sum(r.get("output_tokens") or 0 for r in rows),
+            "usd": round(sum(spent), 4) if spent else None}
 
 
 # ── one request, sent later ──────────────────────────────────────────────────

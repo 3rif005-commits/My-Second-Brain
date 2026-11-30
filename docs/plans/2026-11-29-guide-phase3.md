@@ -1,6 +1,6 @@
 # Phase 3: the study guide on the worksheet's engine (map → write → check → fix)
 
-2026-11-29 · status: **plan, for decision** (`docs/INTERACTIVE_NOTES_DESIGN.md` §6 Phase 3:
+2026-11-29 · status: **decided 2026-11-30 (all five as recommended); building** (`docs/INTERACTIVE_NOTES_DESIGN.md` §6 Phase 3:
 "Each phase gets its own plan file before any code is written"). Phases 1–2: the worksheet
 (`2026-11-24-units-phase1.md`, `2026-11-28-units-phase2.md`).
 
@@ -90,3 +90,41 @@ marks.
    chapter).
 5. **Viewer page marks** for missing tables and formulas: on by default (recommended), or
    behind a toggle.
+
+**Decided 2026-11-30:** all five as recommended — (1) one source through the loop too, only
+once M5's guard passes (until then a single source keeps today's one call); (2) pause after
+the map, **Write all** writes; (3) chapters planned, sections bound after writing, the
+planner's file untouched; (4) checks by code only; (5) viewer page marks on.
+
+## 8. How it is built (notes for the next reader)
+
+- `services/workspace/guide_units.py`: map (saves `note_units` rows, `skill = "study-guide"`;
+  a chapter's pages per source in `rules`, what the coverage check misses in `needs`), the
+  Write-all stream, the free checks, Redo of a chapter or a section, and re-binding sections
+  after Back to old. `units.py` hands a guide plan to it at each entry point.
+- A chapter in the note is a **section** of blocks (plain `<h2>` and the blocks under it), not
+  a toggle with children, so the note fills, redoes and restores it with the editor's
+  section calls. Page links (`data-anchor` on each `<h3>`) are pinned on every landing.
+- A note holds one plan (`UNIQUE (note_id, key)`): a note with a worksheet plan keeps the
+  one-call guide.
+- Concept-level Redo (`<h5>`) is not built: chapter and section only.
+
+## 9. M5: the quality gate (2026-11-30)
+
+`python -m evals.quality_guard --generate --chapters` (new flag: the loop's own writing path —
+the chapter plan, then one call per chapter with the prompt unchanged, joined under one title),
+Lecture 10 alone, Haiku 4.5, 3 runs, $0.255:
+
+| | approved | median | floor |
+|---|---|---|---|
+| chapters / sections | 3 / 9 | 5 / 17 | 3 / 7 |
+| toggles with body | 27 | 39 | 19 |
+| callouts / kinds | 24 / 8 | 34 / 8 | 17 / 6 |
+| tables / rows | 6 / 27 | 6 / 28 | 5 / 19 |
+| math | 15 | 18 | 11 |
+| text | 17,166 | 28,463 | 12,017 |
+| concepts | 17 | 17 | 17 |
+
+**PASS** on every dimension → `STUDY_GUIDE_LOOP_ALL` on by default (decision 1): a single
+lecture goes through map → Write all too. Reports in `backend/evals/reports/quality-guard-20261130-22*.html`.
+Cost per single-lecture guide ≈ $0.07–0.10 (one call was ≈ $0.055).

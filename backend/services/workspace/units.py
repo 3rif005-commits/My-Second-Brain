@@ -1112,7 +1112,7 @@ def solve_parallel(runner: Runner, plan: dict, keys: list[str]) -> Iterator[dict
 # ── the note's units in the database ────────────────────────────────────────
 
 #: what the client gets for each unit
-PUBLIC = ("key", "parent_key", "depth", "label", "title", "question", "quote", "page", "needs",
+PUBLIC = ("key", "skill", "parent_key", "depth", "label", "title", "question", "quote", "page", "needs",
           "kind", "rules", "importance", "state", "problems", "block_id", "pending",
           "resource_id", "position", "versions")
 
@@ -1396,8 +1396,12 @@ def solve_sync(note_id: str, user_id: str,
     from core.config import settings
     from services.ai import budget as budget_guard
     from services.ai import usage as usage_log
-    from services.workspace import skill_html
+    from services.workspace import guide_units, skill_html
 
+    if guide_units.is_guide(load_rows(note_id, user_id)):
+        # A study guide's plan (Phase 3): Write all writes its chapters.
+        yield from guide_units.write_sync(note_id, user_id)
+        return
     runner, source_ids, _ = _runner(note_id, user_id)
     rows = load_rows(note_id, user_id)
     plan = plan_from_rows(rows, source_ids)
@@ -1475,6 +1479,9 @@ def redo(note_id: str, user_id: str, key: str, current_html: str, note: str = ""
     from core.config import settings
     from services.ai import budget as budget_guard
     from services.ai import usage as usage_log
+    from services.workspace import guide_units
+    if guide_units.is_guide(load_rows(note_id, user_id)):
+        return guide_units.redo(note_id, user_id, key, current_html, note)
     runner, source_ids, _ = _runner(note_id, user_id)
     rows = load_rows(note_id, user_id)
     plan = plan_from_rows(rows, source_ids)
@@ -1766,3 +1773,11 @@ def finish_from_note(note_id: str, user_id: str, exercises: dict[str, str]) -> d
     return {"overview": skill_html.inline_math(fin["overview"]),
             "revision": skill_html.inline_math(fin["revision"]),
             "usd": round(sum(spent), 4) if spent else None}
+
+
+def not_for_a_guide(note_id: str, user_id: str) -> None:
+    """The worksheet-only actions (AI check, revision sheet, Add as a question)
+    refuse a study guide's plan (Phase 3, decision 4: its checks are code only)."""
+    from services.workspace import guide_units
+    if guide_units.is_guide(load_rows(note_id, user_id)):
+        raise ValueError("That works on a worksheet; this note's plan is a study guide.")

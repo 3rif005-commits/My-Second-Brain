@@ -26,12 +26,14 @@ export interface JobResult {
   /** A worksheet solved unit by unit (lib/units.ts): this result is the map —
    *  the skeleton in `html` — and Solve all writes the rest into the note. */
   kind?: "units";
-  found?: { exercises: number; questions: number };
+  found?: { exercises: number; questions: number; chapters?: number };
+  /** A study guide's chapter map (Phase 3): Write all writes it. */
+  guide?: boolean;
   /** A second map on a note that had a plan: what it added and kept (no second page). */
   extended?: { added: number; kept: number; keys?: string[] };
   /** Where the new parts go: before this part's heading (the revision sheet). */
   before?: string;
-  solve?: { calls: number; usd: number | null };
+  solve?: { calls?: number; usd: number | null };
   /** The study guide only (E9): how it was written, and the check on it. */
   method?: "single" | "chapters" | null;
   check?: GuideCheck | null;

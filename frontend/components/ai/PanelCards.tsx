@@ -237,6 +237,56 @@ export function PanelJobCard({ job, pageNoteId, insertLabel, inWorkspace, busy, 
 }
 
 /** A worksheet's map (lib/units.ts): what was found, then Solve all and its progress. */
+/** A study guide's chapter map (Phase 3): the chapters are in the note as headings;
+ *  Write all writes them there, one call each, with its checks on each heading's mark. */
+function GuideMapBody({ job, busy, price, onSolve, onRetry, onApply, onUndo }: {
+  job: PanelJob; busy: boolean; price: string; onSolve?: () => void; onRetry: () => void;
+  onApply: (noteId: string) => void; onUndo: () => void;
+}) {
+  const n = job.result?.found?.chapters ?? 0;
+  const s = job.solving;
+  return (
+    <div className="px-3 py-2 space-y-2" data-testid="guide-map-card">
+      <p className="text-[12px] text-gray-600 dark:text-gray-300">
+        Planned <b>{n}</b> {n === 1 ? "chapter" : "chapters"}
+        {job.applied ? " — they're in the note, each with what it covers and its pages." : "."}
+      </p>
+      {!job.applied && (
+        <button onClick={() => onApply(job.noteId)} className={`${chip} font-medium bg-accent-600 text-white hover:bg-accent-500`}>
+          <FileText size={12} /> Put the chapters in the note
+        </button>
+      )}
+      {job.applied && !s && (
+        <>
+          <p className="text-[11.5px] text-gray-500">
+            Rename, merge or delete chapters in the note first if the split is wrong, then:
+          </p>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button onClick={onSolve} disabled={busy || !onSolve}
+              className={`${chip} font-medium bg-accent-600 text-white hover:bg-accent-500 disabled:opacity-50`}>
+              <Sparkles size={12} /> Write all{price}
+            </button>
+            <button onClick={onUndo} className={`${chip} text-accent-600 hover:bg-accent-500/10`}>
+              <Undo2 size={12} /> Undo
+            </button>
+            <button onClick={onRetry} disabled={busy} title="Plan the chapters again" className={quiet}>
+              <RotateCcw size={12} /> Plan again
+            </button>
+          </div>
+        </>
+      )}
+      {job.undoNote && <p className="text-[11.5px] text-gray-500">{job.undoNote}</p>}
+      {s?.handedOff && (
+        <p className="text-[12px] text-gray-600 dark:text-gray-300">
+          Writing in the note — its progress is at the top of the note, and each chapter gets a mark
+          at the end of its heading: ! when a check found something (a table or formula of its pages
+          left out, no Overview, a page link to nowhere).
+        </p>
+      )}
+    </div>
+  );
+}
+
 function UnitsBody({ job, busy, onSolve, onRetry, onApply, onUndo }: {
   job: PanelJob; busy: boolean; onSolve?: () => void; onRetry: () => void;
   onApply: (noteId: string) => void; onUndo: () => void;
@@ -247,6 +297,7 @@ function UnitsBody({ job, busy, onSolve, onRetry, onApply, onUndo }: {
   const usd = r.solve?.usd;
   const price = usd != null ? ` · ~$${usd < 0.01 ? usd.toFixed(3) : usd.toFixed(2)}` : "";
   const finished = s && !s.running;
+  if (r.guide) return <GuideMapBody job={job} busy={busy} price={price} onSolve={onSolve} onRetry={onRetry} onApply={onApply} onUndo={onUndo} />;
   return (
     <div className="px-3 py-2 space-y-2" data-testid="units-card">
       {r.extended ? (

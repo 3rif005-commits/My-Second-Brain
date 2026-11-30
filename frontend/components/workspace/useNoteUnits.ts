@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { BlockEditorHandle } from "@/components/editor/BlockEditor";
 import { compactBlockHtml } from "@/components/editor/editorAI";
 import {
-  answersUnder, bindUnits, isUntouchedSkeleton, readDraftUnits, unitsApi,
+  GUIDE, answersUnder, bindUnits, isUntouchedSection, isUntouchedSkeleton, readDraftUnits, unitsApi,
   type CheckResult, type FillOutcome, type Unit,
 } from "@/lib/units";
 
@@ -21,8 +21,8 @@ export interface NoteUnits {
   collect: (html: string) => void;
   /** Pair the remembered keys with the blocks that landed, and store them. */
   bindApplied: (blocks: AnyBlock[]) => void;
-  /** Put a written exercise, "overview" or "revision" into the note. */
-  fill: (key: string, html: string) => Promise<FillOutcome>;
+  /** Put a written exercise, "overview", "revision" or a guide chapter into the note. */
+  fill: (key: string, html: string, sourceIds?: string[]) => Promise<FillOutcome>;
   setChecked: (key: string, checked: boolean) => Promise<void>;
   /** Write one unit again; it replaces the unit and waits for Keep / Back. */
   redo: (key: string, note: string) => Promise<void>;
@@ -48,13 +48,33 @@ export interface NoteUnits {
   refreshing: string | null;
 }
 
+/** What the note does around a guide chapter landing: its page links (data-anchor on
+ *  each <h3>) are pinned like a guide's, and kept for Back to old. */
+export interface UnitHooks {
+  landed?: (blocks: AnyBlock[], html: string, sourceIds?: string[]) => void;
+  anchorsOf?: (blockIds: string[]) => unknown;
+  restoreAnchors?: (saved: unknown) => void;
+}
+
+interface OldVersion {
+  /** a worksheet part: its toggle heading block */
+  block?: AnyBlock;
+  /** a guide chapter or section: its heading and the blocks under it */
+  blocks?: AnyBlock[];
+  bindings: { key: string; block_id: string }[];
+  anchors?: unknown;
+}
+
 export function useNoteUnits(noteId: string,
-                             editorRef: React.RefObject<BlockEditorHandle | null>): NoteUnits {
+                             editorRef: React.RefObject<BlockEditorHandle | null>,
+                             hooks?: UnitHooks): NoteUnits {
+  const hooksRef = useRef(hooks);
+  hooksRef.current = hooks;
   const [units, setUnits] = useState<Unit[]>([]);
   const unitsRef = useRef<Unit[]>([]);
   const pendingKeys = useRef<(string | null)[] | null>(null);
   /** The version a Redo replaced, and where its keys pointed, for Back to old. */
-  const oldVersions = useRef<Map<string, { block: AnyBlock; bindings: { key: string; block_id: string }[] }>>(new Map());
+  const oldVersions = useRef<Map<string, OldVersion>>(new Map());
   const [busy, setBusy] = useState<Set<string>>(new Set());
   const [checks, setChecks] = useState<Map<string, CheckResult>>(new Map());
   const [checking, setChecking] = useState<Set<string>>(new Set());
@@ -96,11 +116,23 @@ export function useNoteUnits(noteId: string,
     return u?.block_id ? editorRef.current?.getBlock(u.block_id) : undefined;
   };
 
-  const fill = useCallback(async (key: string, html: string): Promise<FillOutcome> => {
+  const fill = useCallback(async (key: string, html: string, sourceIds?: string[]): Promise<FillOutcome> => {
     const ed = editorRef.current;
     if (!ed) return "missing";
     if (!unitsRef.current.length) await refresh();
     let landed: AnyBlock[] = [];
+    if (unitsRef.current.find((x) => x.key === key)?.skill === GUIDE) {
+      // A guide chapter is its <h2> and the blocks under it, not a toggle.
+      const head = blockOf(key);
+      if (!head) return "missing";
+      if (!isUntouchedSection(ed.sectionBlocks(head.id))) return "edited";
+      landed = await ed.replaceSectionWithHtml(head.id, html);
+      if (!landed.length) return "missing";
+      hooksRef.current?.landed?.(landed, html, sourceIds);
+      await bindBlocks(landed, readDraftUnits(html));
+      await refresh();
+      return "filled";
+    }
     if (key === "overview") {
       const root = blockOf("");
       if (!root) return "missing";
@@ -142,6 +174,12 @@ export function useNoteUnits(noteId: string,
     const block = blockOf(key);
     if (!ed || !block) throw new Error("That part is no longer in the note.");
     setBusy((s) => new Set(s).add(key));
+    if (unitsRef.current.find((u) => u.key === key)?.skill === GUIDE) {
+      try { await redoSection(key, note); } finally {
+        setBusy((s) => { const n = new Set(s); n.delete(key); return n; });
+      }
+      return;
+    }
     try {
       const current = compactBlockHtml(await ed.blockHtml(block.id));
       // The parts before it in its exercise, as the note has them: their results carry
@@ -172,6 +210,60 @@ export function useNoteUnits(noteId: string,
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [noteId, editorRef, refresh, bindBlocks]);
 
+  /** Redo of a guide chapter or section: its heading's section is replaced. */
+  const redoSection = async (key: string, note: string) => {
+    const ed = editorRef.current!;
+    const me = unitsRef.current.find((u) => u.key === key)!;
+    const head = blockOf(key)!;
+    // A chapter never written: nothing to replace but its skeleton, nothing to go back to.
+    const current = me.state === "planned" ? "" : compactBlockHtml(await ed.sectionHtml(head.id));
+    const res = await unitsApi.redo(noteId, key, current, note);
+    const now = blockOf(key);
+    if (!now) throw new Error("That part was deleted while it was being written.");
+    const blocks = structuredClone(ed.sectionBlocks(now.id));
+    if (current) {
+      const bindings = unitsRef.current
+        .filter((u) => (u.key === key || u.key.startsWith(key + ".")) && u.block_id)
+        .map((u) => ({ key: u.key, block_id: u.block_id! }));
+      oldVersions.current.set(key, { blocks, bindings,
+        anchors: hooksRef.current?.anchorsOf?.(blocks.map((b: AnyBlock) => b.id)) });
+    }
+    const landed = await ed.replaceSectionWithHtml(now.id, res.html);
+    if (!landed.length) throw new Error("The new version could not be read.");
+    hooksRef.current?.landed?.(landed, res.html, res.source_ids);
+    await bindBlocks(landed, readDraftUnits(res.html));
+    await refresh();
+    const first = landed[1]?.id ?? landed[0]?.id;
+    if (first) ed.scrollToBlock(first);
+  };
+
+  /** Back to old for a guide chapter or section. */
+  const backSection = async (key: string) => {
+    const ed = editorRef.current!;
+    const unit = unitsRef.current.find((u) => u.key === key);
+    const old = oldVersions.current.get(key);
+    const now = blockOf(key);
+    if (!now) throw new Error("That part is no longer in the note.");
+    let back: AnyBlock[] = [];
+    if (old?.blocks?.length) {
+      back = ed.replaceSectionWithBlocks(now.id, old.blocks);
+      hooksRef.current?.restoreAnchors?.(old.anchors);
+    } else {
+      // After a reload: the HTML the Redo replaced, kept on the server.
+      const last = (unit?.versions ?? []).at(-1) as { html?: string } | undefined;
+      if (!last?.html) throw new Error("The old version isn't stored — use Ctrl+Z in the note.");
+      back = await ed.replaceSectionWithHtml(now.id, last.html);
+    }
+    if (!back.length) throw new Error("The old version could not be put back.");
+    if (unit?.kind === "chapter") {
+      // Its sections were planned again by the Redo: plan them from what is back.
+      const { keys } = await unitsApi.rebind(noteId, key, await ed.sectionHtml(back[0].id));
+      await bindBlocks(back, keys);
+    } else {
+      await bindBlocks(back, [key]);
+    }
+  };
+
   const keep = useCallback(async (key: string) => {
     oldVersions.current.delete(key);
     put(unitsRef.current.map((u) => u.key === key ? { ...u, pending: false } : u));
@@ -182,7 +274,9 @@ export function useNoteUnits(noteId: string,
     const ed = editorRef.current;
     const old = oldVersions.current.get(key);
     const now = blockOf(key);
-    if (ed && old && now) {
+    if (ed && now && unitsRef.current.find((u) => u.key === key)?.skill === GUIDE) {
+      await backSection(key);
+    } else if (ed && old?.block && now) {
       ed.replaceBlockWithBlocks(now.id, [old.block]);
       // The old blocks come back with their own ids: the keys point at them again.
       put(unitsRef.current.map((u) => {

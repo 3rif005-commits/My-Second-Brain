@@ -18,8 +18,8 @@ import { anchorRows, findLevelHeadings, readDraftAnchors, type DraftAnchor } fro
 import { markdownTableToBlock } from "@/lib/sourceInserts";
 import { hasContent, textBlocks } from "./sendBlocks";
 import { quotedPassages, type Passage } from "./viewers/passageMarks";
-import { SOLVE_EVENT, UNIT_RUN_EVENT, UNIT_RUN_STATE, UNIT_ADDED_EVENT, ADD_QUESTION_EVENT, unitsApi, setHasPlan, type UnitAdded, type AddQuestionDetail, type UnitRunDetail, type UnitRunState, checkSummary, needsOf, progress, solveAll, unitPassages, type FillOutcome, type SolveProgress } from "@/lib/units";
-import { useNoteUnits } from "./useNoteUnits";
+import { SOLVE_EVENT, UNIT_RUN_EVENT, UNIT_RUN_STATE, UNIT_ADDED_EVENT, ADD_QUESTION_EVENT, unitsApi, setHasPlan, type UnitAdded, type AddQuestionDetail, type UnitRunDetail, type UnitRunState, checkSummary, needsOf, progress, solveAll, unitPassages, GUIDE, isGuidePlan, type FillOutcome, type SolveProgress } from "@/lib/units";
+import { useNoteUnits, type UnitHooks } from "./useNoteUnits";
 import { createOrderedSave } from "@/lib/orderedSave";
 import {
   applyOp, noteOutline, registerNoteOps, undoOp, NOTE_OP_EVENT,
@@ -62,7 +62,7 @@ export interface NoteApplyApi {
   document: () => AnyBlock[] | null;
   /** Put a solved part (an exercise, "overview", "revision") into its place
    *  (lib/units.ts). "edited": the user changed that part, so it was left alone. */
-  fillUnit: (key: string, html: string) => Promise<FillOutcome>;
+  fillUnit: (key: string, html: string, sourceIds?: string[]) => Promise<FillOutcome>;
 }
 
 type PendingAnchor = DraftAnchor;
@@ -118,11 +118,13 @@ export function NotePane({
   const syncOn = follow;
   const [empty, setEmpty] = useState(() => !hasContent(note.content ?? []));
   const editorRef = useRef<BlockEditorHandle>(null);
-  const units = useNoteUnits(note.id, editorRef);
+  // Filled in below, once the anchor helpers exist: a guide chapter's page links.
+  const unitHooks = useMemo<UnitHooks>(() => ({}), []);
+  const units = useNoteUnits(note.id, editorRef, unitHooks);
   const unitsRef = useRef(units);
   unitsRef.current = units;
   // The source viewer offers "Add as a question" only beside a note with a plan.
-  const planned = units.units.some((u) => u.parent_key === "");
+  const planned = units.units.some((u) => u.parent_key === "") && !isGuidePlan(units.units);
   useEffect(() => {
     setHasPlan(note.id, planned);
     return () => setHasPlan(note.id, false);
@@ -191,6 +193,7 @@ export function NotePane({
     // may have added "K-map F2" or removed "circuit" before solving.
     const needs: Record<string, string[]> = {};
     for (const u of unitsRef.current.units) {
+      if (u.skill === GUIDE) continue;          // a guide's needs are its coverage notes
       const block = u.block_id ? editorRef.current?.getBlock(u.block_id) : undefined;
       if (!block) continue;
       const line = needsOf(block);
@@ -271,6 +274,25 @@ export function NotePane({
     setAnchors(merged);
     wsApi.putAnchors(note.id, merged).catch(() => {});
   }, [note.id]);
+
+  // A guide chapter or section landing (Write all, Redo): its <h3> page links are
+  // pinned like a whole guide's; Back to old puts the old ones back.
+  unitHooks.landed = (blocks, html, sourceIds) => {
+    const ids = sourceIds?.length ? sourceIds
+      : [...sources].sort((a, b) => (a.order_index ?? 0) - (b.order_index ?? 0)).map((x) => x.id);
+    pendingRef.current = { anchors: readDraftAnchors(html), sourceIds: ids };
+    registerAnchors(blocks, "append");
+  };
+  unitHooks.anchorsOf = (ids) => anchorsRef.current.filter((a) => ids.includes(a.block_id));
+  unitHooks.restoreAnchors = (saved) => {
+    const rows = Array.isArray(saved) ? (saved as NoteAnchor[]) : [];
+    const live = new Set(editorRef.current?.blockIds() ?? []);
+    const merged = [...anchorsRef.current.filter((a) => live.has(a.block_id)
+      && !rows.some((r) => r.block_id === a.block_id)), ...rows.filter((r) => live.has(r.block_id))];
+    anchorsRef.current = merged;
+    setAnchors(merged);
+    wsApi.putAnchors(note.id, merged).catch(() => {});
+  };
 
   // ── save ──────────────────────────────────────────────────────────────────
   const passagesRef = useRef(onPassages);
@@ -409,10 +431,10 @@ export function NotePane({
         return true;
       },
       document: () => editorRef.current?.getDocument() ?? null,
-      fillUnit: async (key, html) => {
+      fillUnit: async (key, html, sourceIds) => {
         applyingRef.current = true;             // the AI's writing, not the user's typing
         try {
-          const out = await unitsRef.current.fill(key, html);
+          const out = await unitsRef.current.fill(key, html, sourceIds);
           // A solved worksheet is work to keep: the next Insert must append
           // to it, never replace it, and Undo of the list must not wipe it.
           // (Live 2026-11-24: an Insert after Solve all replaced the whole note.)
@@ -727,7 +749,7 @@ export function NotePane({
             onChange={(e) => { setTitle(e.target.value); saveTitle(e.target.value); }}
             onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); focusEditor(); } }}
           />
-          <UnitProgressLine units={liveUnits.units} solving={solving} onSolve={solveHere}
+          <UnitProgressLine units={liveUnits.units} guide={isGuidePlan(units.units)} solving={solving} onSolve={solveHere}
             onCheckAll={checkAll} checkingAll={units.checking.has("")} checkNote={checkNote}
             sheetMissing={sheetMissing} onWriteSheet={writeSheet} writingSheet={units.writingSheet} onNext={(u) => {
             if (u.block_id) editorRef.current?.scrollToBlock(u.block_id);

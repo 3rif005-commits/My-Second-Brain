@@ -912,9 +912,24 @@ def finish_units(note_id: str, body: UnitFinish, authorization: str = Header()):
     from services.workspace import units
     exercises = {k[:40]: v[:120_000] for k, v in list(body.exercises.items())[:40]}
     try:
+        units.not_for_a_guide(note_id, user_id)
         return units.finish_from_note(note_id, user_id, exercises)
     except ValueError as e:
         raise HTTPException(status_code=400, detail={"error": str(e)})
+
+
+class UnitRebind(BaseModel):
+    html: str
+
+
+@router.post("/notes/{note_id}/units/{key}/rebind")
+def rebind_unit(note_id: str, key: str, body: UnitRebind, authorization: str = Header()):
+    """A guide chapter put back (Back to old): its sections again, from the HTML
+    back in the note → every heading's key, in order, for the note to pin."""
+    user_id = get_user_id(authorization)
+    _own_note(note_id, user_id)
+    from services.workspace import guide_units
+    return {"keys": guide_units.rebind(note_id, user_id, key, body.html[:200_000])}
 
 
 @router.get("/notes/{note_id}/units/{key}/skeleton")
@@ -941,6 +956,7 @@ def add_question(note_id: str, body: UnitQuestion, authorization: str = Header()
     _own_note(note_id, user_id)
     from services.workspace import units
     try:
+        units.not_for_a_guide(note_id, user_id)
         return units.add_question(note_id, user_id, body.passage[:3000], body.page)
     except ValueError as e:
         raise HTTPException(status_code=400, detail={"error": str(e)})
@@ -962,6 +978,7 @@ def refresh_rule(note_id: str, body: UnitRule, authorization: str = Header()):
     from services.workspace import units
     exercises = {k[:40]: v[:120_000] for k, v in list(body.exercises.items())[:40]}
     try:
+        units.not_for_a_guide(note_id, user_id)
         return units.refresh_rule(note_id, user_id, body.name[:200], exercises,
                                   body.level[:20], body.old_box[:8000])
     except ValueError as e:
@@ -977,6 +994,7 @@ def check_unit(note_id: str, key: str, body: UnitCheck, authorization: str = Hea
     from services.workspace import units
     answers = {k[:40]: v[:30_000] for k, v in list(body.answers.items())[:60]}
     try:
+        units.not_for_a_guide(note_id, user_id)
         return units.ai_check(note_id, user_id, "" if key == "_root" else key, answers)
     except ValueError as e:
         raise HTTPException(status_code=400, detail={"error": str(e)})

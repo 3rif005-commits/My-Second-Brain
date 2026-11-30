@@ -108,6 +108,11 @@ class Settings(BaseSettings):
     # written chapter by chapter (3 lectures: each 132-206% of its solo depth
     # vs 55-106% in one call, about 2x the cost). 0 = always one call.
     synthesis_chapters_min_sources: int = 3
+    # Phase 3 (docs/plans/2026-11-29-guide-phase3.md): a study guide is mapped
+    # into the note first (chapters as units), then Write all writes them. On:
+    # every guide, whatever its number of sources (M5 guard passed 2026-11-30). Off: only a guide that would
+    # be written chapter by chapter anyway (see the line above).
+    study_guide_loop_all: bool = True
 
     # Spending ceiling for one piece of work: one synthesis, or one agent turn
     # including all of its tool rounds. A run that would exceed it is refused
