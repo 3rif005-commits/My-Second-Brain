@@ -33,6 +33,8 @@ Keep / Back to old. Code `backend/services/workspace/guide_units.py`. On for eve
 (`STUDY_GUIDE_LOOP_ALL`); M5 quality gate passed (median of 3, every floor met). `/study-guide quick`
 keeps the one-call guide.
 
+
+**Part by part (2026-12-01):** after the map, *Write chapter 1* writes one chapter; the student reads and edits it, *Validate* (sticky line at the top of the note) marks it and its sections checked and writes the next. The next chapter gets the approved chapters (digest) and, first, what the student changed by hand: each chapter as the AI wrote it is kept in the browser (localStorage `guide-ai:<note>:<key>`) and diffed on the server (`guide_units.student_changes`). Live on Lecture 10: a hand-written "I call the agent the learner" went from 0 uses in chapter 2 (approved text only) to 5, 21 in the whole guide; 4 chapters, 20,645 chars, 11 tables, 16 anchors, 0 flags. Write all / Write the rest still write everything at once. Snapshot is per browser: on another device the student's edits reach the next chapter only as approved text.
 **Worksheet solver (2026-11-23, `backend/skills/solve-worksheet/`):** a workspace job
 (`/solve-worksheet` in the AI panel) that answers every question of an attached worksheet for
 revision. Each question: condensed question quote → **Method** line → working folded in a
