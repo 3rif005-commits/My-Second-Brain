@@ -98,8 +98,13 @@ export function GuideStepLine({ units, busy, onWriteNext, onValidate, onSolve, o
   } else {
     line = <span><Check size={12} className="mr-1 inline text-emerald-600" />All {total} chapters validated</span>;
   }
+  // While a chapter waits to be read (or is being written) the line stays in view:
+  // Validate is clicked after reading to the end of a long chapter (live 2026-12-01:
+  // it sat 1,300 px above the reader).
+  const stick = !!(st.current || st.writing);
   return (
-    <div className="mb-2 flex flex-wrap items-center gap-2 text-[12px] text-ink-secondary" data-testid="unit-progress">
+    <div data-testid="unit-progress" className={`mb-2 flex flex-wrap items-center gap-2 text-[12px] text-ink-secondary ${
+      stick ? "sticky top-0 z-20 -mx-6 border-b border-border/60 bg-surface px-6 py-1.5" : ""}`}>
       {line}
       {st.next && !st.writing && onSolve && (
         <button type="button" disabled={going} onClick={onSolve} className={quietBtn}
