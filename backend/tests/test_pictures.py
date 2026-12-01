@@ -256,3 +256,8 @@ def test_a_note_opened_with_an_unread_pdf_is_pending():
     assert P.pending([{"kind": "pdf", "status": "ready", "meta": {}}])
     assert not P.pending([{"kind": "pdf", "status": "ready", "meta": {P.FLAG: P.VERSION}}])
     assert not P.pending([{"kind": "youtube", "status": "ready", "meta": {}}])
+
+
+def test_only_saved_latex_is_reused_a_chat_description_is_read_again():
+    assert P.known_from({"latex": "a=b"})["kind"] == "formula"
+    assert P.known_from({"description": "G(s) = K n /(s + 2 s + )"}) is None

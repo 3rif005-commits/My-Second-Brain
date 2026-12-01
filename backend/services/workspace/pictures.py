@@ -308,12 +308,12 @@ def element_fields(reading: dict | None) -> dict:
 
 
 def known_from(row: dict) -> dict | None:
-    """A reading already saved on an element row (an earlier look_at, a formula
-    read for the viewer) — reused, not asked again."""
+    """A reading already saved on an element row — reused, not asked again. Only
+    LaTeX is exact enough: an earlier look_at description is 1-3 sentences from
+    another prompt, and does not say whether the picture is a formula (live
+    2026-12-01: equation (6) kept "G(s) = K n /(s + 2 s + )" as a figure)."""
     if row.get("latex"):
         return {"kind": "formula", "latex": row["latex"], "title": "", "text": ""}
-    if row.get("description"):
-        return {"kind": "diagram", "latex": "", "title": "", "text": row["description"]}
     return None
 
 
