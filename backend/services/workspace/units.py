@@ -1481,7 +1481,7 @@ def redo(note_id: str, user_id: str, key: str, current_html: str, note: str = ""
     from services.ai import usage as usage_log
     from services.workspace import guide_units
     if guide_units.is_guide(load_rows(note_id, user_id)):
-        return guide_units.redo(note_id, user_id, key, current_html, note)
+        return guide_units.redo(note_id, user_id, key, current_html, note, before_html)
     runner, source_ids, _ = _runner(note_id, user_id)
     rows = load_rows(note_id, user_id)
     plan = plan_from_rows(rows, source_ids)

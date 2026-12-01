@@ -309,8 +309,11 @@ def units_job_reply(result: dict, *, can_solve: bool) -> str:
         # A study guide's chapter map (Phase 3): nothing is written yet.
         return (f"The study guide's chapter plan is now in the note ({f.get('chapters', 0)} "
                 "chapters, each with what it covers and its pages). Nothing is written yet: the "
-                "student checks the split, then clicks Write all at the top of the note (or on the "
-                "card). Don't write the guide yourself; say this in one or two sentences.")
+                "student checks the split, then clicks Write chapter 1 on the card and goes through "
+                "the guide one chapter at a time — reads it, edits it, clicks Validate at the top "
+                "of the note, and the next chapter is written on top of what they approved (Write "
+                "all writes everything at once). Don't write the guide yourself; say this in one "
+                "or two sentences.")
     x = result.get("extended")
     if x is not None and x.get("added"):
         keys = [str(k) for k in (x.get("keys") or [])]

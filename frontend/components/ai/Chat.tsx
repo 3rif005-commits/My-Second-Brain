@@ -817,11 +817,11 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
 
   /** Solve all: each exercise is written into its heading as it lands, then
    *  the Overview and the revision sheet (lib/units.ts). */
-  async function solveJob(cardId: string, job: PanelJob) {
+  async function solveJob(cardId: string, job: PanelJob, mode: "all" | "next" = "all") {
     // The note runs it and shows its progress (one run, one place): the card
     // and the note's own Solve all would otherwise start two runs.
-    window.dispatchEvent(new CustomEvent(SOLVE_EVENT, { detail: { noteId: job.noteId } }));
-    patchJob(cardId, (j) => ({ ...j, solving: { running: false, handedOff: true, total: 0, done: 0, errors: [], edited: [] } }));
+    window.dispatchEvent(new CustomEvent(SOLVE_EVENT, { detail: { noteId: job.noteId, mode } }));
+    patchJob(cardId, (j) => ({ ...j, solving: { running: false, handedOff: true, step: mode === "next", total: 0, done: 0, errors: [], edited: [] } }));
   }
 
   async function undoJob(cardId: string, job: PanelJob) {
@@ -1085,6 +1085,7 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
                 onDiscard={() => setItems((prev) => prev.filter((p) => p.id !== it.id))}
                 onOpen={(href) => router.push(href)}
                 onSolve={it.job.noteId === pageNoteId ? () => void solveJob(it.id, it.job) : undefined}
+                onStep={it.job.noteId === pageNoteId ? () => void solveJob(it.id, it.job, "next") : undefined}
               />
             )}
             renderAnswerActions={(it) => {

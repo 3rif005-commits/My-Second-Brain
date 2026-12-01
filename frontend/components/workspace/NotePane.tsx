@@ -205,7 +205,11 @@ export function NotePane({
   }, [note.id]);
   useEffect(() => {
     const on = (e: Event) => {
-      if ((e as CustomEvent<{ noteId: string }>).detail?.noteId === note.id) solveHere();
+      const d = (e as CustomEvent<{ noteId: string; mode?: "all" | "next" }>).detail;
+      if (d?.noteId !== note.id) return;
+      // A guide, part by part: chapter 1 only; Validate in the note writes the next.
+      if (d.mode === "next") void unitsRef.current.writeNext().catch(() => {});
+      else solveHere();
     };
     window.addEventListener(SOLVE_EVENT, on);
     return () => window.removeEventListener(SOLVE_EVENT, on);
@@ -750,6 +754,7 @@ export function NotePane({
             onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); focusEditor(); } }}
           />
           <UnitProgressLine units={liveUnits.units} guide={isGuidePlan(units.units)} solving={solving} onSolve={solveHere}
+            step={{ busy: units.busy, onWriteNext: units.writeNext, onValidate: units.validate }}
             onCheckAll={checkAll} checkingAll={units.checking.has("")} checkNote={checkNote}
             sheetMissing={sheetMissing} onWriteSheet={writeSheet} writingSheet={units.writingSheet} onNext={(u) => {
             if (u.block_id) editorRef.current?.scrollToBlock(u.block_id);

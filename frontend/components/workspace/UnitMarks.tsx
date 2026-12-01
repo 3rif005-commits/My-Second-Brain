@@ -12,7 +12,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronRight, ExternalLink, Loader2, RefreshCw, RotateCcw, ShieldCheck, Sparkles, Undo2 } from "lucide-react";
 import {
-  GUIDE, answersUnder, checkSummary, guideMissing, childrenOf, markOf, progress, ruleBoxes,
+  GUIDE, answersUnder, checkSummary, chapterNo, guideMissing, guideStep, childrenOf, markOf, progress, ruleBoxes,
   type CheckResult, type MarkKind, type SolveProgress, type Unit,
 } from "@/lib/units";
 import katex from "katex";
@@ -47,9 +47,76 @@ const GUIDE_PRESETS = ["More examples", "Shorter", "Put the page's table in"];
 
 const btn = "inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-[12px] hover:bg-surface-hover disabled:opacity-50";
 
+const stepBtn = "inline-flex h-6 items-center gap-1 rounded-md bg-accent-600 px-2 text-white hover:bg-accent-500 disabled:opacity-60";
+const quietBtn = "inline-flex h-6 items-center gap-1 rounded-md px-2 ring-1 ring-border hover:bg-surface-hover disabled:opacity-60";
+
+/** A study guide, part by part: one chapter is written, the student reads and
+ *  edits it, Validate marks it checked and writes the next, which builds on it.
+ *  "Write the rest" writes every chapter left at once. */
+export function GuideStepLine({ units, busy, onWriteNext, onValidate, onSolve, onNext }: {
+  units: Unit[]; busy: Set<string>;
+  onWriteNext: () => Promise<unknown>; onValidate: (key: string) => Promise<void>;
+  onSolve?: () => void; onNext: (u: Unit) => void;
+}) {
+  const st = guideStep(units, busy);
+  const [error, setError] = useState<string | null>(null);
+  const [going, setGoing] = useState(false);
+  const total = st.chapters.length;
+  if (!total) return null;
+  const run = async (fn: () => Promise<unknown>) => {
+    setError(null); setGoing(true);
+    try { await fn(); } catch (e) { setError(e instanceof Error ? e.message : "That didn't work — try again."); }
+    finally { setGoing(false); }
+  };
+  const nextNo = chapterNo(st, st.next);
+  const write = () => run(onWriteNext);
+  const validateAndGo = (key: string) => run(async () => { await onValidate(key); if (st.next) await onWriteNext(); });
+  let line: React.ReactNode;
+  if (st.writing) {
+    line = <span><Loader2 size={12} className="mr-1 inline animate-spin" />
+      Writing chapter {chapterNo(st, st.writing)} of {total}…</span>;
+  } else if (st.current) {
+    const no = chapterNo(st, st.current);
+    const pending = units.some((u) => (u.key === st.current!.key || u.parent_key === st.current!.key) && u.pending);
+    line = <>
+      <span>Chapter {no} of {total}: read it, edit what you want, then</span>
+      <button type="button" disabled={going || pending} onClick={() => validateAndGo(st.current!.key)}
+        title={pending ? "Keep or go back to old on the part you redid first" : undefined}
+        className={stepBtn} data-testid="guide-validate">
+        <Check size={11} /> {st.next ? `Validate, write chapter ${nextNo}` : "Validate — last chapter"}
+      </button>
+      <button type="button" className="inline-flex items-center gap-0.5 text-ink hover:underline"
+        onClick={() => onNext(st.current!)}>Go to it <ChevronRight size={12} /></button>
+    </>;
+  } else if (st.next) {
+    line = <>
+      <span>{st.written ? `${st.validated} of ${total} chapters validated` : `${total} chapters planned — one at a time:`}</span>
+      <button type="button" disabled={going} onClick={write} className={stepBtn} data-testid="guide-write-next">
+        <Sparkles size={11} /> Write chapter {nextNo}
+      </button>
+    </>;
+  } else {
+    line = <span><Check size={12} className="mr-1 inline text-emerald-600" />All {total} chapters validated</span>;
+  }
+  return (
+    <div className="mb-2 flex flex-wrap items-center gap-2 text-[12px] text-ink-secondary" data-testid="unit-progress">
+      {line}
+      {st.next && !st.writing && onSolve && (
+        <button type="button" disabled={going} onClick={onSolve} className={quietBtn}
+          title="Write every chapter left at once, without stopping to read each one">
+          {st.written ? "Write the rest" : "Write all"}
+        </button>
+      )}
+      {error && <span className="w-full text-amber-700 dark:text-amber-300">{error}</span>}
+    </div>
+  );
+}
+
 export function UnitProgressLine({ units, guide = false, onNext, onSolve, solving, onCheckAll, checkingAll, checkNote,
-  sheetMissing, onWriteSheet, writingSheet }: {
+  sheetMissing, onWriteSheet, writingSheet, step }: {
   units: Unit[]; onNext: (u: Unit) => void;
+  /** A guide, part by part (GuideStepLine). */
+  step?: { busy: Set<string>; onWriteNext: () => Promise<unknown>; onValidate: (key: string) => Promise<void> };
   /** A study guide's plan (chapters, then sections): "Write all", no AI check. */
   guide?: boolean;
   /** Solve all from the note itself: the AI panel's card is gone after a reload. */
@@ -66,6 +133,10 @@ export function UnitProgressLine({ units, guide = false, onNext, onSolve, solvin
   writingSheet?: boolean;
 }) {
   const p = progress(units);
+  if (guide && step && !solving?.running) {
+    return <GuideStepLine units={units} busy={step.busy} onWriteNext={step.onWriteNext}
+      onValidate={step.onValidate} onSolve={onSolve} onNext={onNext} />;
+  }
   if (!p.total) return null;
   if (solving?.running) {
     return (

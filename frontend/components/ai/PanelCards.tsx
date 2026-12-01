@@ -97,7 +97,7 @@ export function GuideCheckLine({ result, busy, onRetryDeep }: {
   );
 }
 
-export function PanelJobCard({ job, pageNoteId, insertLabel, inWorkspace, busy, badge, warning, onApply, onUndo, onRetry, onRetryDeep, onDiscard, onOpen, onSolve }: {
+export function PanelJobCard({ job, pageNoteId, insertLabel, inWorkspace, busy, badge, warning, onApply, onUndo, onRetry, onRetryDeep, onDiscard, onOpen, onSolve, onStep }: {
   job: PanelJob;
   /** The note open behind the panel, if any. */
   pageNoteId: string | null;
@@ -120,6 +120,8 @@ export function PanelJobCard({ job, pageNoteId, insertLabel, inWorkspace, busy, 
   onOpen: (href: string) => void;
   /** A worksheet's map: write every exercise into the note. */
   onSolve?: () => void;
+  /** A guide's map: write chapter 1 only; the rest one at a time, after Validate. */
+  onStep?: () => void;
 }) {
   const [preview, setPreview] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -135,7 +137,8 @@ export function PanelJobCard({ job, pageNoteId, insertLabel, inWorkspace, busy, 
         <span className="text-[12.5px] font-semibold text-gray-800 dark:text-gray-100 truncate">{job.title}</span>
         {job.focus && <span className="text-[11px] text-gray-400 truncate">· {job.focus}</span>}
         <span className="ml-auto text-[11px] text-gray-400 shrink-0">
-          {!r && !job.error && <>Writing… <Elapsed since={job.startedAt} /></>}
+          {!r && !job.error && <>{job.skill === "study-guide" && !/^quick\b/i.test(job.focus ?? "")
+            ? "Planning…" : "Writing…"} <Elapsed since={job.startedAt} /></>}
           {r && badge && <span data-testid="job-badge">{badge}</span>}
         </span>
         {r && (
@@ -163,7 +166,7 @@ export function PanelJobCard({ job, pageNoteId, insertLabel, inWorkspace, busy, 
       )}
 
       {r && r.kind === "units" && (
-        <UnitsBody job={job} busy={busy} onSolve={onSolve} onRetry={onRetry} onApply={onApply} onUndo={onUndo} />
+        <UnitsBody job={job} busy={busy} onSolve={onSolve} onStep={onStep} onRetry={onRetry} onApply={onApply} onUndo={onUndo} />
       )}
 
       {r && r.kind !== "units" && (
@@ -239,8 +242,8 @@ export function PanelJobCard({ job, pageNoteId, insertLabel, inWorkspace, busy, 
 /** A worksheet's map (lib/units.ts): what was found, then Solve all and its progress. */
 /** A study guide's chapter map (Phase 3): the chapters are in the note as headings;
  *  Write all writes them there, one call each, with its checks on each heading's mark. */
-function GuideMapBody({ job, busy, price, onSolve, onRetry, onApply, onUndo }: {
-  job: PanelJob; busy: boolean; price: string; onSolve?: () => void; onRetry: () => void;
+function GuideMapBody({ job, busy, price, onSolve, onStep, onRetry, onApply, onUndo }: {
+  job: PanelJob; busy: boolean; price: string; onSolve?: () => void; onStep?: () => void; onRetry: () => void;
   onApply: (noteId: string) => void; onUndo: () => void;
 }) {
   const n = job.result?.found?.chapters ?? 0;
@@ -259,12 +262,18 @@ function GuideMapBody({ job, busy, price, onSolve, onRetry, onApply, onUndo }: {
       {job.applied && !s && (
         <>
           <p className="text-[11.5px] text-gray-500">
-            Rename, merge or delete chapters in the note first if the split is wrong, then:
+            Rename, merge or delete chapters in the note first if the split is wrong. Then go
+            through it one chapter at a time: read it, edit it, Validate, and the next one is
+            written on top of what you approved.
           </p>
           <div className="flex flex-wrap items-center gap-1.5">
-            <button onClick={onSolve} disabled={busy || !onSolve}
+            <button onClick={onStep} disabled={busy || !onStep} data-testid="guide-step"
               className={`${chip} font-medium bg-accent-600 text-white hover:bg-accent-500 disabled:opacity-50`}>
-              <Sparkles size={12} /> Write all{price}
+              <Sparkles size={12} /> Write chapter 1
+            </button>
+            <button onClick={onSolve} disabled={busy || !onSolve} className={quiet}
+              title="Every chapter at once, without stopping to read each one">
+              Write all{price}
             </button>
             <button onClick={onUndo} className={`${chip} text-accent-600 hover:bg-accent-500/10`}>
               <Undo2 size={12} /> Undo
@@ -276,7 +285,14 @@ function GuideMapBody({ job, busy, price, onSolve, onRetry, onApply, onUndo }: {
         </>
       )}
       {job.undoNote && <p className="text-[11.5px] text-gray-500">{job.undoNote}</p>}
-      {s?.handedOff && (
+      {s?.handedOff && s.step && (
+        <p className="text-[12px] text-gray-600 dark:text-gray-300">
+          Writing chapter 1 in the note. Read it, change anything you want, then click
+          <b> Validate</b> at the top of the note: the next chapter is written on top of what you
+          approved. <b>Write the rest</b> there writes everything left at once.
+        </p>
+      )}
+      {s?.handedOff && !s.step && (
         <p className="text-[12px] text-gray-600 dark:text-gray-300">
           Writing in the note — its progress is at the top of the note, and each chapter gets a mark
           at the end of its heading: ! when a check found something (a table or formula of its pages
@@ -287,8 +303,8 @@ function GuideMapBody({ job, busy, price, onSolve, onRetry, onApply, onUndo }: {
   );
 }
 
-function UnitsBody({ job, busy, onSolve, onRetry, onApply, onUndo }: {
-  job: PanelJob; busy: boolean; onSolve?: () => void; onRetry: () => void;
+function UnitsBody({ job, busy, onSolve, onStep, onRetry, onApply, onUndo }: {
+  job: PanelJob; busy: boolean; onSolve?: () => void; onStep?: () => void; onRetry: () => void;
   onApply: (noteId: string) => void; onUndo: () => void;
 }) {
   const r = job.result!;
@@ -297,7 +313,7 @@ function UnitsBody({ job, busy, onSolve, onRetry, onApply, onUndo }: {
   const usd = r.solve?.usd;
   const price = usd != null ? ` · ~$${usd < 0.01 ? usd.toFixed(3) : usd.toFixed(2)}` : "";
   const finished = s && !s.running;
-  if (r.guide) return <GuideMapBody job={job} busy={busy} price={price} onSolve={onSolve} onRetry={onRetry} onApply={onApply} onUndo={onUndo} />;
+  if (r.guide) return <GuideMapBody job={job} busy={busy} price={price} onSolve={onSolve} onStep={onStep} onRetry={onRetry} onApply={onApply} onUndo={onUndo} />;
   return (
     <div className="px-3 py-2 space-y-2" data-testid="units-card">
       {r.extended ? (

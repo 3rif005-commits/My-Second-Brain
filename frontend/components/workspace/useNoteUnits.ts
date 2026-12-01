@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { BlockEditorHandle } from "@/components/editor/BlockEditor";
 import { compactBlockHtml } from "@/components/editor/editorAI";
 import {
-  GUIDE, answersUnder, bindUnits, isUntouchedSection, isUntouchedSkeleton, readDraftUnits, unitsApi,
+  GUIDE, answersUnder, bindUnits, guideStep, isUntouchedSection, isUntouchedSkeleton, readDraftUnits, unitsApi,
   type CheckResult, type FillOutcome, type Unit,
 } from "@/lib/units";
 
@@ -27,6 +27,11 @@ export interface NoteUnits {
   /** Write one unit again; it replaces the unit and waits for Keep / Back. */
   redo: (key: string, note: string) => Promise<void>;
   keep: (key: string) => Promise<void>;
+  /** A guide, part by part: write the first chapter not written yet, given the
+   *  chapters before it as the student approved them. → its key, or null. */
+  writeNext: () => Promise<string | null>;
+  /** A guide chapter read and approved: it and its sections are marked checked. */
+  validate: (key: string) => Promise<void>;
   backToOld: (key: string) => Promise<void>;
   /** The keys being written again right now. */
   busy: Set<string>;
@@ -217,7 +222,17 @@ export function useNoteUnits(noteId: string,
     const head = blockOf(key)!;
     // A chapter never written: nothing to replace but its skeleton, nothing to go back to.
     const current = me.state === "planned" ? "" : compactBlockHtml(await ed.sectionHtml(head.id));
-    const res = await unitsApi.redo(noteId, key, current, note);
+    // A chapter builds on the ones before it, as the note has them now (the
+    // student's edits included): their notation, what they already explain.
+    let before = "";
+    if (me.kind === "chapter") {
+      for (const c of unitsRef.current.filter((u) => u.kind === "chapter" && u.state !== "planned"
+          && u.position < me.position).sort((a, b) => a.position - b.position)) {
+        const b = c.block_id ? ed.getBlock(c.block_id) : undefined;
+        if (b) before += compactBlockHtml(await ed.sectionHtml(b.id)) + "\n";
+      }
+    }
+    const res = await unitsApi.redo(noteId, key, current, note, before);
     const now = blockOf(key);
     if (!now) throw new Error("That part was deleted while it was being written.");
     const blocks = structuredClone(ed.sectionBlocks(now.id));
@@ -263,6 +278,23 @@ export function useNoteUnits(noteId: string,
       await bindBlocks(back, [key]);
     }
   };
+
+  const writeNext = useCallback(async () => {
+    const next = guideStep(unitsRef.current).next;
+    if (!next) return null;
+    await redo(next.key, "");
+    return next.key;
+  }, [redo]);
+
+  const validate = useCallback(async (key: string) => {
+    const keys = unitsRef.current.filter((u) => (u.key === key || u.parent_key === key)
+      && u.state !== "planned").map((u) => u.key);
+    oldVersions.current.delete(key);
+    put(unitsRef.current.map((u) => keys.includes(u.key)
+      ? { ...u, state: "checked", problems: [], pending: false } : u));
+    await Promise.all(keys.map((k) => unitsApi.patch(noteId, k, { state: "checked", pending: false })
+      .catch(() => {})));
+  }, [noteId]);
 
   const keep = useCallback(async (key: string) => {
     oldVersions.current.delete(key);
@@ -387,6 +419,7 @@ export function useNoteUnits(noteId: string,
     oldBoxes.current.delete(newId);
   }, [editorRef]);
 
-  return { units, refresh, collect, bindApplied, fill, setChecked, redo, keep, backToOld, busy,
+  return { units, refresh, collect, bindApplied, fill, setChecked, redo, keep, writeNext, validate,
+    backToOld, busy,
     check, checks, checking, writeSheet, writingSheet, refreshRule, ruleBack, refreshing };
 }

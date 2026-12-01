@@ -229,6 +229,29 @@ def test_redo_a_chapter_sends_its_current_version_and_waits_for_keep(env):
     assert 'data-unit="1.1"' in out["html"]
 
 
+def test_a_chapter_written_part_by_part_builds_on_the_approved_ones(env):
+    # Part by part: chapter 2 is written fresh, given chapter 1 as the student left it.
+    approved = ('<h2 data-unit="1">Damping</h2><p>We write <b>zeta</b> for damping, as '
+                '<span data-inline-content-type="inlineMath" data-latex="\\zeta">z</span>.</p>')
+    out = units.redo("n", "u", "2", "", "", approved)
+    extra = env["calls"][-1]["extra"]
+    assert "approved" in extra and "$\\zeta$" in extra and "We write zeta for damping" in extra
+    assert "<span" not in extra.split("THE CHAPTERS BEFORE")[1]       # text, not HTML
+    rows = {r["key"]: r for r in env["db"].store["note_units"]}
+    assert rows["2"].get("pending") is not True and not rows["2"].get("versions")
+    assert out["key"] == "2"
+
+
+def test_no_approved_chapters_no_note():
+    assert g.approved_digest("") == "" and g.approved_digest("<p> </p>") == ""
+
+
+def test_approved_digest_gives_every_chapter_its_share():
+    html = "".join(f"<h2>Ch {i}</h2><p>{'word ' * 2000}</p>" for i in range(1, 4))
+    d = g.approved_digest(html, cap=3000)
+    assert len(d) <= 3000 and all(f"## Ch {i}" in d for i in range(1, 4))
+
+
 def test_redo_a_section_writes_only_it(env, monkeypatch):
     list(g.write_sync("n", "u"))
     seen = {}

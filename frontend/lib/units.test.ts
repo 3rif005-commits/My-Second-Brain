@@ -15,7 +15,7 @@ import {
 import { extractEmbeddedBlocks, restoreEmbeddedBlocks } from "@/lib/embeddedBlocks";
 import {
   bindUnits, headingBlocks, isUntouchedSkeleton, markOf, needsOf, progress, readDraftUnits, unitPassages,
-  type Unit, guideMissing, isGuidePlan, isUntouchedSection,
+  type Unit, guideMissing, guideStep, chapterNo, isGuidePlan, isUntouchedSection,
   ruleBoxes, hasPlan, onPlansChange, setHasPlan,
 } from "./units";
 
@@ -273,5 +273,41 @@ describe("a study guide's chapters", () => {
     expect(unitPassages([u])).toEqual([{ resourceId: "s1", page: 2, text: "Overshoot" }]);
     // a worksheet's Needs line is not a guide's
     expect(guideMissing({ ...u, skill: "solve-worksheet", needs: ["K-map F1"] })).toEqual([]);
+  });
+});
+
+describe("a study guide, part by part", () => {
+  const plan = (states: Unit["state"][]) => [
+    gu({ key: "", parent_key: null, kind: "guide", depth: 1, position: 0 }),
+    ...states.map((state, i) => gu({ key: String(i + 1), state, position: (i + 1) * 1000 })),
+    gu({ key: "1.1", parent_key: "1", kind: "section", depth: 3, state: "written", position: 1001 }),
+  ];
+
+  it("before anything: chapter 1 is next", () => {
+    const st = guideStep(plan(["planned", "planned", "planned"]));
+    expect(st.chapters).toHaveLength(3);
+    expect(st.current).toBeUndefined();
+    expect(chapterNo(st, st.next)).toBe("1");
+  });
+
+  it("a written chapter waits for Validate; the next one is the first not written", () => {
+    const st = guideStep(plan(["checked", "flagged", "planned"]));
+    expect(st.current?.key).toBe("2");
+    expect(chapterNo(st, st.next)).toBe("3");
+    expect(st.validated).toBe(1);
+    expect(st.written).toBe(2);
+  });
+
+  it("a chapter being written is shown as writing; sections are not chapters", () => {
+    const st = guideStep(plan(["checked", "planned"]), new Set(["2"]));
+    expect(st.writing?.key).toBe("2");
+    expect(st.chapters.map((c) => c.key)).toEqual(["1", "2"]);
+  });
+
+  it("all validated: nothing current, nothing next", () => {
+    const st = guideStep(plan(["checked", "checked"]));
+    expect(st.current).toBeUndefined();
+    expect(st.next).toBeUndefined();
+    expect(st.validated).toBe(2);
   });
 });

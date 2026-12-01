@@ -833,7 +833,8 @@ class UnitBind(BaseModel):
 class UnitRedo(BaseModel):
     current_html: str = ""
     note: str = ""
-    #: the parts before it in its exercise, as the note has them (their results carry forward)
+    #: the parts before it in its exercise, as the note has them (their results carry forward);
+    #: for a guide chapter, the chapters before it as the student approved them
     before_html: str = ""
 
 
@@ -899,7 +900,7 @@ def redo_unit(note_id: str, key: str, body: UnitRedo, authorization: str = Heade
     from services.workspace import units
     try:
         return units.redo(note_id, user_id, key, body.current_html[:60_000], body.note[:1000],
-                          body.before_html[:20_000])
+                          body.before_html[:150_000])
     except ValueError as e:
         raise HTTPException(status_code=400, detail={"error": str(e)})
 

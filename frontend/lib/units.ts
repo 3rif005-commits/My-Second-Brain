@@ -46,6 +46,37 @@ export interface UnitFill { noteId: string; key: string; html: string; sourceIds
 export const GUIDE = "study-guide";
 /** Is this note's plan a study guide's (chapters and sections) rather than a worksheet's? */
 export const isGuidePlan = (units: Unit[]): boolean => units.some((u) => u.skill === GUIDE);
+
+/** Where a guide stands, part by part: write one chapter, the student reads and
+ *  edits it, Validate marks it checked and writes the next one. */
+export interface GuideStep {
+  chapters: Unit[];
+  /** the first chapter written but not validated yet: the one to read now */
+  current?: Unit;
+  /** the first chapter not written yet */
+  next?: Unit;
+  /** the chapter being written right now */
+  writing?: Unit;
+  validated: number;
+  written: number;
+}
+
+export function guideStep(units: Unit[], busy: Set<string> = new Set()): GuideStep {
+  const chapters = units.filter((u) => u.parent_key === "" && u.kind === "chapter")
+    .sort((a, b) => a.position - b.position);
+  return {
+    chapters,
+    current: chapters.find((u) => u.state !== "planned" && u.state !== "checked"),
+    next: chapters.find((u) => u.state === "planned"),
+    writing: chapters.find((u) => busy.has(u.key)),
+    validated: chapters.filter((u) => u.state === "checked").length,
+    written: chapters.filter((u) => u.state !== "planned").length,
+  };
+}
+
+/** A chapter's number in the plan, 1-based ("" when it is not a chapter). */
+export const chapterNo = (step: GuideStep, u?: Unit): string =>
+  u ? String(step.chapters.findIndex((c) => c.key === u.key) + 1 || "") : "";
 /** A table or formula of a chapter's pages its coverage check did not find in it. */
 export interface GuideMissing { resource_id: string; page: number; text: string; what: "table" | "formula" }
 export function guideMissing(u: Unit): GuideMissing[] {
@@ -335,6 +366,8 @@ export interface SolveProgress {
   running: boolean;
   /** The card handed the run to the note, which shows the progress. */
   handedOff?: boolean;
+  /** a guide handed off part by part: one chapter, then Validate in the note */
+  step?: boolean;
   total: number;
   done: number;
   finishing?: boolean;

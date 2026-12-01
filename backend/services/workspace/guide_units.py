@@ -464,6 +464,54 @@ the rest of the chapter stays as it is. The source material above holds only
 this section's pages; anchors keep each source's own number."""
 
 
+APPROVED_NOTE = """
+
+THE CHAPTERS BEFORE THIS ONE, as the student read, edited and approved them
+(their words now, not yours — they are already in the guide, above this chapter):
+{approved}
+
+Build on them: keep their notation, symbols and terms; where this chapter needs
+an idea they already explain, use it and say where it was explained (e.g. "as in
+chapter 1") instead of explaining it again; don't repeat their worked examples or
+tables. Everything else follows the instructions above."""
+
+APPROVED_CAP = 16_000
+_LATEX_SPAN = re.compile(r'<[^>]*\sdata-latex="([^"]*)"[^>]*>.*?</[a-z]+>', re.I | re.S)
+_H2_SPLIT = re.compile(r"(?=<h2\b)", re.I)
+
+
+def approved_digest(before_html: str, cap: int = APPROVED_CAP) -> str:
+    """The approved chapters as text the next call can read: headings kept as
+    lines, formulas as $…$, every chapter given its fair share of `cap` (its
+    start — headings and definitions — rather than only the last chapter)."""
+    if not before_html.strip():
+        return ""
+    import html as html_mod
+    chapters = []
+    for part in _H2_SPLIT.split(before_html):
+        part = _LATEX_SPAN.sub(lambda m: f" ${html_mod.unescape(m.group(1))}$ ", part)
+        part = re.sub(r"<h([2-5])\b[^>]*>(.*?)</h\1>",
+                      lambda m: "\n" + "#" * int(m.group(1)) + " " + m.group(2) + "\n",
+                      part, flags=re.I | re.S)
+        part = re.sub(r"</(p|li|tr|div|blockquote)>|<br\s*/?>", "\n", part, flags=re.I)
+        text = html_mod.unescape(_TAGS.sub(" ", part))
+        text = "\n".join(re.sub(r"[ \t]+", " ", ln).strip() for ln in text.splitlines())
+        text = re.sub(r"\n{2,}", "\n", text).strip()
+        if text:
+            chapters.append(text)
+    if not chapters:
+        return ""
+    share = max(300, cap // len(chapters) - 10)
+    out = []
+    for c in chapters:
+        if len(c) > share:
+            cut = c[:share]
+            nl = cut.rfind("\n")
+            c = (cut[:nl] if nl > share // 2 else cut) + " […]"
+        out.append(c)
+    return "\n\n".join(out)[:cap]
+
+
 def redo_note(current_html: str, note: str) -> str:
     note = (note or "").strip()
     ask = (f'The student read it and asks: "{note}". Do what they ask and keep everything '
@@ -499,9 +547,12 @@ def _write_section(outline: dict, n: int, title: str, pages: dict[int, set[int]]
 
 
 @privacy.reads_note
-def redo(note_id: str, user_id: str, key: str, current_html: str, note: str = "") -> dict:
+def redo(note_id: str, user_id: str, key: str, current_html: str, note: str = "",
+         before_html: str = "") -> dict:
     """Write one chapter or section again (or for the first time, from its
-    mark); the version it replaces is kept for Back to old."""
+    mark); the version it replaces is kept for Back to old. `before_html`: the
+    chapters before it as the student approved them (part by part), so a
+    chapter builds on them."""
     from datetime import datetime, timezone
     from core.config import settings
     from services.ai import budget as budget_guard
@@ -523,6 +574,9 @@ def redo(note_id: str, user_id: str, key: str, current_html: str, note: str = ""
         if row.get("kind") == "chapter":
             n = next(i for i, c in enumerate(outline["chapters"], start=1) if c["key"] == key)
             ch = {**outline["chapters"][n - 1], "position": row["position"]}
+            approved = approved_digest(before_html)
+            if approved:
+                extra += APPROVED_NOTE.format(approved=approved)
             html, truncated = chaptered._write_chapter(n, outline, blocks, user_id, False, focus,
                                                        extra=extra)
             html, problems = land_chapter(note_id, user_id, ch, html, truncated, blocks,
