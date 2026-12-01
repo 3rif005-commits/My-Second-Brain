@@ -94,7 +94,9 @@ export function WebsiteViewer({ resource, onPosition, onAction, seekRef }: Websi
           >
             {el.element_type === "image" ? (
               // eslint-disable-next-line @next/next/no-img-element
-              <img src={el.content ?? ""} alt="" className="max-w-full rounded-lg my-2" />
+              // A web page's image is its URL; a Word/PowerPoint picture is stored (image_url).
+              <img src={el.image_url ?? el.content ?? ""} alt={el.description ?? ""}
+                className="max-w-full rounded-lg my-2" />
             ) : el.element_type === "heading" ? (
               <h2 className="text-lg font-semibold text-gray-900 dark:text-gray-100 mt-4 mb-1">
                 {el.content}
@@ -122,7 +124,7 @@ export function WebsiteViewer({ resource, onPosition, onAction, seekRef }: Websi
             const el = active.el;
             setActive(null);
             if (el.element_type === "image") {
-              onAction({ type: "image", url: el.content ?? "" });
+              onAction({ type: "image", url: el.image_url ?? el.content ?? "" });
             } else {
               onAction({ type: "text", text: el.content ?? "" });
             }

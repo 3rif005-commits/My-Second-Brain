@@ -261,3 +261,89 @@ def test_a_note_opened_with_an_unread_pdf_is_pending():
 def test_only_saved_latex_is_reused_a_chat_description_is_read_again():
     assert P.known_from({"latex": "a=b"})["kind"] == "formula"
     assert P.known_from({"description": "G(s) = K n /(s + 2 s + )"}) is None
+
+
+# ── Word and PowerPoint ─────────────────────────────────────────────────────
+
+def _by_shape(png, prompt):
+    """A fake model that tells a wide, short equation from a plot by its shape."""
+    from PIL import Image
+    w, h = Image.open(io.BytesIO(png)).size
+    return FORMULA if w > 4 * h else CHART
+
+def _docx(path):
+    docx = pytest.importorskip("docx")
+    from docx.shared import Inches
+    d = docx.Document()
+    d.add_heading("Second-order model", level=1)
+    d.add_paragraph("A process with overshoot is described by the model")
+    eq = tmp_png = path.parent / "eq.png"
+    eq.write_bytes(_png(400, 72, seed=1))
+    d.add_picture(str(tmp_png), width=Inches(2))
+    d.add_paragraph("(6)")
+    plot = path.parent / "plot.png"
+    plot.write_bytes(_png(720, 400, seed=2))
+    d.add_picture(str(plot), width=Inches(4))
+    d.add_paragraph("Figure 3 Example 1: reading T at 63.2% of the final value.")
+    d.save(str(path))
+
+
+def _pptx(path):
+    pptx = pytest.importorskip("pptx")
+    from pptx.util import Inches
+    prs = pptx.Presentation()
+    logo = path.parent / "logo.png"
+    logo.write_bytes(_png(120, 60, seed=99))
+    plot = path.parent / "plot.png"
+    plot.write_bytes(_png(720, 400, seed=2))
+    for n in range(5):
+        s = prs.slides.add_slide(prs.slide_layouts[5])
+        s.shapes.title.text = f"Slide title {n + 1}"
+        s.shapes.add_picture(str(logo), Inches(8.5), Inches(6.8), width=Inches(1))
+        if n == 1:
+            tb = s.shapes.add_textbox(Inches(1), Inches(1.5), Inches(6), Inches(1))
+            tb.text_frame.text = "Figure 3 Example 1: reading T at 63.2% of the final value."
+            s.shapes.add_picture(str(plot), Inches(1), Inches(2.5), width=Inches(6))
+    prs.save(str(path))
+
+
+def test_a_word_files_pictures_are_marked_in_place_and_read(tmp_path):
+    from services.office_extract import office_to_markdown
+    from services.workspace.sections import (chunk_sections, sections_as_elements,
+                                             split_markdown_sections)
+    path = tmp_path / "l.docx"
+    _docx(path)
+    pics: list = []
+    md = office_to_markdown(str(path), ".docx", pictures=pics)
+    assert len(pics) == 2 and md.index("described by") < md.index("⟦pic:0⟧") < md.index("(6)")
+    assert "⟦pic" not in office_to_markdown(str(path), ".docx")      # off unless asked
+    out, figs, stats = P.read_office(md, pics, "u", ask=_by_shape)
+    assert "$$ G(s)=\\frac{K\\omega_n^2}" in out and stats["formulas"] == 1 and list(figs) == [1]
+    sections = P.image_sections(split_markdown_sections(out), figs)
+    img = next(s for s in sections if s["kind"] == "image")
+    assert img["image_bytes"] and img["reading"].startswith("[Figure, the document — Example 1")
+    text = " ".join(c["chunk_text"] for c in chunk_sections(sections))
+    assert "3.79" in text and "G(s)" in text                             # the model reads both
+    el = next(e for e in sections_as_elements(sections) if e["element_type"] == "image")
+    assert el["image_bytes"] and el["description"].startswith("Example 1")
+
+
+def test_a_slide_decks_logo_is_furniture_and_its_plot_is_read_with_its_slide(tmp_path):
+    from services.office_extract import office_to_markdown
+    path = tmp_path / "l.pptx"
+    _pptx(path)
+    pics: list = []
+    md = office_to_markdown(str(path), ".pptx", pictures=pics)
+    assert len(pics) == 6
+    ask = _ask({"63.2": CHART})
+    out, figs, stats = P.read_office(md, pics, "u", ask=ask)
+    assert len(ask.seen) == 1 and "slide 2 (Slide title 2)" in ask.seen[0]
+    assert len(figs) == 1 and "⟦" not in out.replace("⟦img", "")
+
+
+def test_a_picture_that_cannot_be_drawn_is_said_not_silently_dropped():
+    md = "Intro\n\n⟦pic:0⟧\n\nAfter"
+    out, figs, _ = P.read_office(md, [{"bytes": b"\x01\x00\x09\x00WMF", "ext": "wmf", "alt": "",
+                                       "where": "the document", "group": 0}], "u",
+                                 ask=_ask({}))
+    assert "could not be read" in out and not figs

@@ -352,6 +352,105 @@ def load_elements(source_ids: list[str]) -> list[dict]:
         return []
 
 
+# ── the source's figures, in the guide ──────────────────────────────────────
+#
+# A figure read from a source (services/workspace/pictures.py: a chart, a
+# diagram, a photo — not a formula, not a logo) is put into the guide as the
+# picture itself, by code: at the end of the section anchored to its page (a
+# Word/PowerPoint figure: to the section before it). The model writes about it
+# from its reading; the student sees it. No instruction is added to the guide's
+# prompt for this.
+
+FIGURES_PER_SECTION = 3
+#: A document figure belongs to an anchored section at most this many sections back.
+SECTION_REACH = 6
+_ANY_ANCHOR = re.compile(r'data-anchor="(\d+):([ps]):(\d+)')
+_H3_OPEN = re.compile(r"<h3\b[^>]*>", re.I)
+
+
+def load_figures(source_ids: list[str]) -> list[dict]:
+    """The read figures of these sources: {"source" (1-based), "kind" ("p" page |
+    "s" section), "pos", "url" (long-lived), "caption"}. Best-effort."""
+    if not source_ids:
+        return []
+    try:
+        rows = (_db().table("resource_elements")
+                .select("resource_id,page,order_index,image_path,description")
+                .in_("resource_id", source_ids).eq("element_type", "image")
+                .order("page").order("order_index").execute().data or [])
+    except Exception as e:                          # noqa: BLE001
+        logger.warning(f"guide figures: not read: {e}")
+        return []
+    rows = [r for r in rows if r.get("image_path") and (r.get("description") or "").strip()]
+    if not rows:
+        return []
+    from services.workspace import storage
+    from services.agent.source_tools import LONG_LIVED
+    try:
+        urls = storage.signed_urls([r["image_path"] for r in rows], LONG_LIVED)
+    except Exception as e:                          # noqa: BLE001
+        logger.warning(f"guide figures: not signed: {e}")
+        return []
+    index = {sid: n for n, sid in enumerate(source_ids, start=1)}
+    out = []
+    for r in rows:
+        url = urls.get(r["image_path"])
+        if not url:
+            continue
+        first = re.split(r"(?<=[.!?])\s|\n", r["description"].strip(), maxsplit=1)[0]
+        cap = first if len(first) <= 140 else first[:137].rsplit(" ", 1)[0] + "…"
+        page = int(r.get("page") or 0)
+        out.append({"source": index[r["resource_id"]], "kind": "p" if page else "s",
+                    "pos": page or int(r.get("order_index") or 0), "url": url,
+                    "caption": cap + (f" (p. {page})" if page else "")})
+    return out
+
+
+def figure_html(f: dict) -> str:
+    cap = _esc(f["caption"])
+    attr = lambda t: _esc(t).replace('"', "&quot;")  # noqa: E731
+    return (f'<figure><img src="{attr(f["url"])}" alt="{attr(f["caption"])}">'
+            f'<figcaption>{cap}</figcaption></figure>')
+
+
+def place_figures(html: str, pages: dict[int, set[int]], figures: list[dict]) -> tuple[str, int]:
+    """Each figure of this part's pages at the end of the <h3> section anchored
+    nearest before it. → (html, figures placed)."""
+    if not figures:
+        return html, 0
+    heads = list(_H3_OPEN.finditer(html))
+    anchored = []                                   # (source, kind, value, end of section)
+    for k, h in enumerate(heads):
+        a = _ANY_ANCHOR.search(h.group(0))
+        if a:
+            end = heads[k + 1].start() if k + 1 < len(heads) else len(html)
+            anchored.append((int(a.group(1)), a.group(2), int(a.group(3)), end))
+    if not anchored:
+        return html, 0
+    put: dict[int, list[str]] = {}
+    for f in figures:
+        if f["kind"] == "p" and pages.get(f["source"]) and f["pos"] not in pages[f["source"]]:
+            continue                                # another chapter's page
+        if f["url"] in html or _esc(f["url"]) in html:
+            continue                                # already in (a redo kept it)
+        best = None
+        for src, kind, value, end in anchored:
+            if src == f["source"] and kind == f["kind"] and value <= f["pos"] and (
+                    best is None or value >= best[0]):
+                best = (value, end)
+        if best is None and f["kind"] == "p" and pages.get(f["source"]):
+            first = [a for a in anchored if a[0] == f["source"] and a[1] == "p"]
+            best = (first[0][2], first[0][3]) if first else None    # its page is before any anchor
+        if best is None or (f["kind"] == "s" and f["pos"] - best[0] > SECTION_REACH):
+            continue
+        slot = put.setdefault(best[1], [])
+        if len(slot) < FIGURES_PER_SECTION:
+            slot.append(figure_html(f))
+    for end in sorted(put, reverse=True):
+        html = html[:end] + "".join(put[end]) + html[end:]
+    return html, sum(len(v) for v in put.values())
+
+
 # ── storing what landed ─────────────────────────────────────────────────────
 
 def _update(note_id: str, user_id: str, key: str, fields: dict) -> None:
@@ -385,7 +484,8 @@ def replace_sections(note_id: str, user_id: str, chapter: dict, sections: list[d
 
 def land_chapter(note_id: str, user_id: str, chapter: dict, html: str, truncated: bool,
                  sources: list[dict], source_ids: list[str], elements: list[dict],
-                 pending: bool = False) -> tuple[str, dict[str, list[str]]]:
+                 pending: bool = False, figures: list[dict] | None = None
+                 ) -> tuple[str, dict[str, list[str]]]:
     """A written chapter → its HTML with keys, its sections stored, its checks
     on its row. Returns (html for the note, problems by key)."""
     from services.workspace.anchors import repair_anchors
@@ -393,6 +493,7 @@ def land_chapter(note_id: str, user_id: str, chapter: dict, html: str, truncated
     html, _ = repair_anchors(html, sources)
     html, sections = key_headings(html, chapter["key"])
     pages = chapter["pages"]
+    html, _ = place_figures(html, pages, figures or [])
     replace_sections(note_id, user_id, chapter, sections, source_ids,
                      section_pages(sections, pages))
     problems, missing = chapter_problems(html, pages, sources, elements, source_ids,
@@ -420,6 +521,7 @@ def write_sync(note_id: str, user_id: str) -> Iterator[dict]:
             if state.get(ch["key"], "planned") == "planned"]
     position = {r["key"]: r["position"] for r in rows}
     elements = load_elements(source_ids)
+    figures = load_figures(source_ids)
     mark = len(usage_log.RECENT)
     with usage_log.annotate(surface="workspace", job="skill", skill=SKILL, trigger="user",
                             note_id=note_id, user_id=user_id), \
@@ -438,7 +540,7 @@ def write_sync(note_id: str, user_id: str) -> Iterator[dict]:
                 try:
                     html, truncated = f.result()
                     html, problems = land_chapter(note_id, user_id, ch, html, truncated,
-                                                  blocks, source_ids, elements)
+                                                  blocks, source_ids, elements, figures=figures)
                 except Exception as e:              # noqa: BLE001
                     logger.warning(f"guide chapter {n} failed: {e}")
                     yield {"type": "unit_error", "key": ch["key"], "content": str(e)[:300]}
@@ -603,6 +705,7 @@ def redo(note_id: str, user_id: str, key: str, current_html: str, note: str = ""
     if row is None or key == "":
         raise ValueError("That part is not in this guide's plan.")
     elements = load_elements(source_ids)
+    figures = load_figures(source_ids)
     extra = redo_note(current_html, note)
     mark = len(usage_log.RECENT)
     with usage_log.annotate(surface="workspace", job="skill", skill=SKILL, trigger="user",
@@ -621,7 +724,7 @@ def redo(note_id: str, user_id: str, key: str, current_html: str, note: str = ""
                                                        extra=extra)
             html, problems = land_chapter(note_id, user_id, ch, html, truncated, blocks,
                                           source_ids, elements,
-                                          pending=row.get("state") != "planned")
+                                          pending=row.get("state") != "planned", figures=figures)
         else:
             parent = row.get("parent_key") or ""
             n = next(i for i, c in enumerate(outline["chapters"], start=1) if c["key"] == parent)
@@ -630,6 +733,7 @@ def redo(note_id: str, user_id: str, key: str, current_html: str, note: str = ""
                                              focus, extra)
             html, _ = repair_anchors(html, blocks)
             html, found = key_headings(html, key, section=True)
+            html, _ = place_figures(html, pages, figures)
             probs, missing = chapter_problems(html, pages, blocks, elements, source_ids,
                                               section=True, truncated=truncated)
             fields: dict = {"state": "flagged" if probs else "written", "problems": probs,

@@ -323,3 +323,36 @@ def test_what_the_student_changed_is_told_apart_and_sent_first(env):
     units.redo("n", "u", "2", "", "", now, ai)
     extra = env["calls"][-1]["extra"]
     assert "WHAT THE STUDENT CHANGED" in extra and "the learner" in extra
+
+
+# ── the source's figures, in the guide ──────────────────────────────────────
+
+FIG3 = {"source": 1, "kind": "p", "pos": 3, "url": "https://s.test/f3.png?t=a&b=c",
+        "caption": 'Example 1 – "first-order" (p. 3)'}
+FIG5 = {"source": 1, "kind": "p", "pos": 5, "url": "https://s.test/f5.png", "caption": "Ex 2 (p. 5)"}
+FIG9 = {"source": 1, "kind": "p", "pos": 9, "url": "https://s.test/f9.png", "caption": "Other (p. 9)"}
+CH = ('<h2 data-unit="1">C</h2><h3 data-anchor="1:p:2" data-unit="1.1">A</h3><p>a</p>'
+      '<h3 data-anchor="1:p:4" data-unit="1.2">B</h3><p>b</p>')
+
+
+def test_a_figure_goes_at_the_end_of_the_section_anchored_before_it():
+    html, n = g.place_figures(CH, {1: {2, 3, 4, 5}}, [FIG3, FIG5, FIG9])
+    assert n == 2                                            # p. 9 is another chapter's
+    a, b = html.split('<h3 data-anchor="1:p:4"')
+    assert "f3.png" in a and "f5.png" in b and "f9.png" not in html
+    assert '<figure><img src="https://s.test/f3.png?t=a&amp;b=c" alt="Example 1 – &quot;first' in a
+    assert "<figcaption>Example 1 – \"first-order\" (p. 3)</figcaption>" in a
+    again, m = g.place_figures(html, {1: {2, 3, 4, 5}}, [FIG3, FIG5])
+    assert m == 0 and again == html                          # a redo never doubles them
+
+
+def test_a_document_figure_follows_its_section_anchor_within_reach():
+    html = '<h3 data-anchor="1:s:4">A</h3><p>a</p>'
+    near = {"source": 1, "kind": "s", "pos": 6, "url": "u1", "caption": "c"}
+    far = {"source": 1, "kind": "s", "pos": 40, "url": "u2", "caption": "c"}
+    out, n = g.place_figures(html, {}, [near, far])
+    assert n == 1 and "u1" in out and "u2" not in out
+
+
+def test_no_anchor_no_figure():
+    assert g.place_figures("<h2>C</h2><h3>A</h3>", {1: {3}}, [FIG3]) == ("<h2>C</h2><h3>A</h3>", 0)

@@ -36,11 +36,15 @@ _W = lambda t: f"{{{W_NS}}}{t}"  # noqa: E731
 _M = lambda t: f"{{{M_NS}}}{t}"  # noqa: E731
 
 
-def office_to_markdown(path: str, ext: str) -> str:
-    """Dispatch on extension. Raises ValueError for an unreadable or empty file."""
+def office_to_markdown(path: str, ext: str, pictures: list | None = None) -> str:
+    """Dispatch on extension. Raises ValueError for an unreadable or empty file.
+    `pictures`: when a list is given, every picture in a .docx / .pptx is appended
+    to it ({"bytes", "ext", "alt", "where", "group"}) and leaves PICTURE_MARK.format(i)
+    as a block of its own where it sits (services/workspace/pictures.py reads them)."""
     ext = ext.lower()
-    readers = {".docx": lambda p: docx_to_markdown(p, math=omml_math),
-               ".pptx": pptx_to_markdown, ".xlsx": xlsx_to_markdown}
+    readers = {".docx": lambda p: docx_to_markdown(p, math=omml_math, pictures=pictures),
+               ".pptx": lambda p: pptx_to_markdown(p, pictures=pictures),
+               ".xlsx": xlsx_to_markdown}
     if ext not in readers:
         raise ValueError(f"Unsupported Office file type: {ext}")
     try:
@@ -56,6 +60,43 @@ def office_to_markdown(path: str, ext: str) -> str:
 
 
 # ── shared ──────────────────────────────────────────────────────────────────
+
+_MARK_ONLY = re.compile("\u27e6pic:\\d+\u27e7")
+A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+MC_NS = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+V_NS = "urn:schemas-microsoft-com:vml"
+
+
+def _add_picture(pictures: list, blob: bytes, ext: str, alt: str, where: str, group) -> str:
+    from services.workspace.pdf_elements import PICTURE_MARK
+    pictures.append({"bytes": blob, "ext": (ext or "").lower().lstrip("."), "alt": alt,
+                     "where": where, "group": group})
+    return PICTURE_MARK.format(len(pictures) - 1)
+
+
+def _docx_pictures(el, part, pictures: list) -> list[str]:
+    """Marks for the pictures in a w:drawing / w:pict (each image part once)."""
+    marks, seen = [], set()
+    rids = [b.get(f"{{{R_NS}}}embed") for b in el.iter(f"{{{A_NS}}}blip")]
+    rids += [v.get(f"{{{R_NS}}}id") for v in el.iter(f"{{{V_NS}}}imagedata")]
+    alt = ""
+    for d in el.iter():
+        if d.tag.endswith("}docPr"):
+            alt = (d.get("descr") or d.get("title") or "").strip()
+            break
+    for rid in rids:
+        if not rid or rid in seen:
+            continue
+        seen.add(rid)
+        try:
+            img = part.related_parts[rid]
+            name = str(getattr(img, "partname", "") or "")
+            marks.append(_add_picture(pictures, img.blob, name.rsplit(".", 1)[-1], alt,
+                                      "the document", 0))
+        except Exception:
+            continue
+    return marks
 
 def _cell(text: str) -> str:
     return re.sub(r"\s+", " ", (text or "")).strip().replace("|", "\\|")
@@ -206,13 +247,25 @@ def _omml_plain(el) -> str:
     return "".join(t.text or "" for t in el.iter(_M("t")))
 
 
-def _run_text(el, math: Callable, depth: int = 0) -> str:
-    """Text of a paragraph (or any run container) in document order."""
+def _run_text(el, math: Callable, depth: int = 0, pic: Callable | None = None) -> str:
+    """Text of a paragraph (or any run container) in document order. `pic`: a
+    w:drawing / w:pict → its pictures' marks ("" keeps reading its text boxes)."""
     if depth > MAX_DEPTH:
         return ""
     out: list[str] = []
     for ch in el:
         tag = ch.tag
+        if pic is not None and tag in (_W("drawing"), _W("pict")):
+            marks = pic(ch)
+            if marks:
+                out.append(" " + " ".join(marks) + " ")
+                continue
+        if tag == f"{{{MC_NS}}}AlternateContent":
+            # The same drawing twice (new form, old fallback): read the first choice only.
+            choice = next(iter(ch), None)
+            if choice is not None:
+                out.append(_run_text(choice, math, depth + 1, pic))
+            continue
         if tag in (_M("oMath"), _M("oMathPara")):
             out.append(math(ch))
         elif tag == _W("t"):
@@ -224,7 +277,7 @@ def _run_text(el, math: Callable, depth: int = 0) -> str:
         elif tag in (_W("del"), _W("instrText"), _W("delText"), _W("pPr"), _W("rPr")):
             continue  # deleted tracked changes, field codes, formatting
         else:
-            out.append(_run_text(ch, math, depth + 1))
+            out.append(_run_text(ch, math, depth + 1, pic))
     return "".join(out)
 
 
@@ -316,12 +369,13 @@ def _docx_table(tbl, parent, math: Callable = _omml_plain) -> str:
     return markdown_table(rows)
 
 
-def docx_to_markdown(path: str, math: Callable = _omml_plain) -> str:
+def docx_to_markdown(path: str, math: Callable = _omml_plain, pictures: list | None = None) -> str:
     from docx import Document
     from docx.text.paragraph import Paragraph
 
     doc = Document(path)
     blocks: list[tuple[str, str]] = []
+    pic = (lambda el: _docx_pictures(el, doc.part, pictures)) if pictures is not None else None
 
     def walk(container, depth: int = 0) -> None:
         if depth > MAX_DEPTH:
@@ -329,7 +383,15 @@ def docx_to_markdown(path: str, math: Callable = _omml_plain) -> str:
         for el in container.iterchildren():
             if el.tag == _W("p"):
                 para = Paragraph(el, doc)
-                text = _run_text(el, math).strip()
+                text = _run_text(el, math, pic=pic).strip()
+                marks = _MARK_ONLY.findall(text)
+                if marks:
+                    # A picture is a block of its own, after its paragraph's words.
+                    text = re.sub(r"\s+", " ", _MARK_ONLY.sub(" ", text)).strip()
+                    if text:
+                        blocks.append(("text", text))
+                    blocks.extend(("picture", m) for m in marks)
+                    continue
                 if not text:
                     continue
                 level = docx_heading_level(para)
@@ -398,6 +460,13 @@ def _chart_markdown(chart) -> str:
     return head + ("\n" + table if table else "")
 
 
+def _has_image(sh) -> bool:
+    try:
+        return bool(sh.image.blob)
+    except Exception:
+        return False
+
+
 def _alt_text(sh) -> str:
     try:
         for el in sh._element.iter():
@@ -408,7 +477,7 @@ def _alt_text(sh) -> str:
     return ""
 
 
-def pptx_to_markdown(path: str) -> str:
+def pptx_to_markdown(path: str, pictures: list | None = None) -> str:
     from pptx import Presentation
 
     prs = Presentation(path)
@@ -436,9 +505,14 @@ def pptx_to_markdown(path: str) -> str:
                         blocks.append(("list", "  " * (p.level - 1) + "- " + text))
                     else:
                         blocks.append(("text", text))
-            elif sh.shape_type is not None and "PICTURE" in str(sh.shape_type):
+            elif (sh.shape_type is not None and "PICTURE" in str(sh.shape_type)) or \
+                    (pictures is not None and _has_image(sh)):
                 alt = _alt_text(sh)
-                if alt:
+                if pictures is not None and _has_image(sh):
+                    blocks.append(("picture", _add_picture(pictures, sh.image.blob, sh.image.ext,
+                                                           alt, f"slide {i} ({title})" if title
+                                                           else f"slide {i}", i)))
+                elif alt:
                     blocks.append(("text", f"[Image: {alt}]"))
         try:
             if slide.has_notes_slide:

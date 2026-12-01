@@ -42,7 +42,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
-from services.workspace.pdf_elements import PICTURE_MARK_RE
+from services.workspace.pdf_elements import PICTURE_MARK, PICTURE_MARK_RE
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +73,7 @@ _ALIASES = {"equation": "formula", "math": "formula", "maths": "formula",
             "image": "photo", "picture": "photo", "screenshot": "photo"}
 
 READ_PROMPT = """\
-This picture was cropped from page {page} of a study document (lecture notes, slides, an
+This picture was cropped from {where} of a study document (lecture notes, slides, an
 exercise sheet). Text printed near it on the page: "{near}"
 
 Say what it is, then read it, in exactly this form (no preamble, no code fences):
@@ -138,10 +138,12 @@ def parse(raw: str) -> dict:
     return {"kind": kind, "latex": latex, "title": title, "text": text.strip()}
 
 
-def as_text(reading: dict | None, page: int, big: bool) -> str:
-    """What goes into the page's text in the picture's place."""
+def as_text(reading: dict | None, page, big: bool) -> str:
+    """What goes into the text in the picture's place. `page`: a page number or
+    a place ("slide 4", "the document")."""
+    where = f"page {page}" if isinstance(page, int) else str(page)
     if not reading:
-        return f"[Figure on page {page} — not read]" if big else ""
+        return f"[Figure on {where} — not read]" if big else ""
     kind = reading["kind"]
     if kind == "decoration":
         return ""
@@ -149,7 +151,7 @@ def as_text(reading: dict | None, page: int, big: bool) -> str:
         return f"$$ {reading['latex']} $$"
     if kind in ("table", "text"):
         return reading["text"]
-    head = f"[Figure, page {page}" + (f" — {reading['title']}" if reading.get("title") else "") + "]"
+    head = f"[Figure, {where}" + (f" — {reading['title']}" if reading.get("title") else "") + "]"
     return f"{head} {reading['text']}".strip()
 
 
@@ -211,56 +213,77 @@ def read(pdf_path: str, elements: list[dict], user_id: str, *, skip_pages=(),
     if not pics:
         return {}
     if ask is None:
-        from services.ai.router import candidates, complete_with_fallback
-        if not candidates("vision", user_id):
-            raise NoVision()
+        ask = vision_ask(user_id)
 
-        def ask(png: bytes, prompt: str) -> str:
-            return complete_with_fallback("vision", user_id, [{
-                "role": "user", "content": [{"type": "text", "text": prompt},
-                                            {"type": "image", "data": png, "mime": "image/png"}],
-            }], max_tokens=900)
-
-    out: dict[int, dict | None] = {}
-    rendered: dict[int, bytes] = {}
+    images: dict[int, dict] = {}
     with fitz.open(pdf_path) as doc:
         for i in pics:
+            el = elements[i]
             if i in known:
+                images[i] = {"png": None, "group": el["page"]}
                 continue
             try:
-                rendered[i] = _render(doc, elements[i]["page"], elements[i]["bbox"])
+                images[i] = {"png": _render(doc, el["page"], el["bbox"]), "group": el["page"],
+                             "where": f"page {el['page']}", "near": _near(elements, el)}
             except Exception as e:                   # noqa: BLE001
-                logger.warning(f"picture {i} (p.{elements[i]['page']}): not rendered: {e}")
-    digest = {i: hashlib.sha1(png).hexdigest() for i, png in rendered.items()}
-    pages_of: dict[str, set] = defaultdict(set)
+                logger.warning(f"picture {i} (p.{el['page']}): not rendered: {e}")
+                images[i] = {"png": None, "group": el["page"]}
+    return read_images(images, ask, known)
+
+
+def vision_ask(user_id: str):
+    """One vision call per picture, through the switchboard. Raises NoVision
+    when no provider may read images."""
+    from services.ai.router import candidates, complete_with_fallback
+    if not candidates("vision", user_id):
+        raise NoVision()
+
+    def ask(png: bytes, prompt: str) -> str:
+        return complete_with_fallback("vision", user_id, [{
+            "role": "user", "content": [{"type": "text", "text": prompt},
+                                        {"type": "image", "data": png, "mime": "image/png"}],
+        }], max_tokens=900)
+    return ask
+
+
+def read_images(images: dict[int, dict], ask, known: dict[int, dict] | None = None
+                ) -> dict[int, dict | None]:
+    """The reading part, for pictures from anywhere: {i: {"png", "group" (a page
+    or slide — the same image on FURNITURE_PAGES groups is furniture), "where"
+    ("page 3", "slide 4"), "near" (text around it)}} → {i: reading | None}.
+    Identical pictures are read once, in parallel."""
+    known = known or {}
+    out: dict[int, dict | None] = {}
+    digest = {i: hashlib.sha1(im["png"]).hexdigest() for i, im in images.items() if im.get("png")}
+    groups_of: dict[str, set] = defaultdict(set)
     for i, d in digest.items():
-        pages_of[d].add(elements[i]["page"])
+        groups_of[d].add(images[i].get("group"))
 
     todo: dict[str, int] = {}                        # digest → the one index asked
-    for i in pics:
+    for i in images:
         if i in known:
             out[i] = known[i]
-        elif i not in rendered:
+        elif i not in digest:
             out[i] = None
-        elif len(pages_of[digest[i]]) >= FURNITURE_PAGES or _flat(rendered[i]):
+        elif len(groups_of[digest[i]]) >= FURNITURE_PAGES or _flat(images[i]["png"]):
             out[i] = {"kind": "decoration", "latex": "", "title": "", "text": ""}
         elif digest[i] not in todo and len(todo) < MAX_PICTURES:
             todo[digest[i]] = i
     ctx = contextvars.copy_context()
 
     def one(i: int) -> tuple[int, dict | None]:
-        el = elements[i]
-        prompt = READ_PROMPT.format(page=el["page"], near=_near(elements, el))
+        im = images[i]
+        prompt = READ_PROMPT.format(where=im.get("where") or "a page", near=im.get("near") or "")
         try:
-            return i, parse(ask(rendered[i], prompt))
+            return i, parse(ask(im["png"], prompt))
         except Exception as e:                       # noqa: BLE001 — one picture never fails the source
-            logger.warning(f"picture {i} (p.{el['page']}): not read: {e}")
+            logger.warning(f"picture {i} ({im.get('where')}): not read: {e}")
             return i, None
 
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:
         got = dict(pool.map(lambda i: ctx.copy().run(one, i), list(todo.values())))
     by_digest = {digest[i]: r for i, r in got.items()}
-    for i in pics:
+    for i in images:
         if i not in out:
             out[i] = by_digest.get(digest.get(i, ""))
     return out
@@ -481,3 +504,98 @@ def kick(note_id: str, user_id: str) -> None:
     before the student asks the chat about them."""
     threading.Thread(target=contextvars.copy_context().run, args=(ensure, note_id, user_id),
                      daemon=True, name=f"pictures-{note_id[:8]}").start()
+
+
+# ── Word and PowerPoint ─────────────────────────────────────────────────────
+
+#: A figure's own section in an Office document's markdown (pictures.image_sections).
+IMG_MARK = "\u27e6img:{}\u27e7"
+IMG_MARK_RE = re.compile("\u27e6img:(\\d+)\u27e7")
+#: Formats a vision model can be sent once converted; WMF/EMF (old MathType
+#: equations, clip art) cannot be drawn on this server and stay "not read".
+MIN_PX = 24
+
+
+def to_png(blob: bytes) -> bytes | None:
+    """An embedded picture as a PNG no bigger than MAX_EDGE; None when it cannot
+    be drawn (WMF/EMF) or is a speck."""
+    try:
+        from PIL import Image
+        im = Image.open(io.BytesIO(blob))
+        im.load()
+        if min(im.size) < MIN_PX:
+            return None
+        if im.mode not in ("RGB", "RGBA", "L"):
+            im = im.convert("RGBA")
+        if max(im.size) > MAX_EDGE:
+            scale = MAX_EDGE / max(im.size)
+            im = im.resize((max(1, int(im.width * scale)), max(1, int(im.height * scale))))
+        buf = io.BytesIO()
+        im.save(buf, format="PNG")
+        return buf.getvalue()
+    except Exception:                                # noqa: BLE001
+        return None
+
+
+def read_office(md: str, pics: list[dict], user_id: str, ask=None) -> tuple[str, dict, dict]:
+    """A .docx / .pptx's markdown with every picture mark replaced: a formula by
+    its LaTeX, a table or text by itself, a logo by nothing, and a figure by an
+    IMG_MARK paragraph that image_sections turns into its own section.
+    → (markdown, {i: {"png", "reading", "where"}}, stats). Never raises."""
+    images: dict[int, dict] = {}
+    for i, p in enumerate(pics):
+        at = max(0, md.find(PICTURE_MARK.format(i)))
+        near = (p.get("alt") or "") + " … " + PICTURE_MARK_RE.sub(" ", md[max(0, at - 250):at + 250]).strip()
+        images[i] = {"png": to_png(p["bytes"]), "group": p.get("group"), "where": p.get("where"),
+                     "near": near[:400].replace('"', "'")}
+    status = VERSION
+    try:
+        readings = read_images(images, ask or vision_ask(user_id))
+    except NoVision:
+        readings, status = {i: None for i in images}, UNREAD
+    except Exception as e:                           # noqa: BLE001
+        logger.warning(f"pictures: office reading failed: {e}")
+        readings, status = {i: None for i in images}, UNREAD
+    figures: dict[int, dict] = {}
+
+    def sub(m: re.Match) -> str:
+        i = int(m.group(1))
+        if i not in images:
+            return ""
+        r, im = readings.get(i), images[i]
+        if r and r["kind"] == "decoration":
+            return ""
+        if r and r["kind"] in ("formula", "table", "text"):
+            return "\n\n" + as_text(r, im["where"], True) + "\n\n"
+        if im["png"] is None and r is None and "slide" not in str(im["where"]):
+            # a WMF/EMF picture (an old equation, clip art): say so, it may matter
+            return f"\n\n[A picture in {im['where']} — in a format that could not be read]\n\n"
+        if im["png"] is None:
+            return ""
+        figures[i] = {"png": im["png"], "reading": r, "where": im["where"]}
+        return f"\n\n{IMG_MARK.format(i)}\n\n"
+
+    out = PICTURE_MARK_RE.sub(sub, md)
+    out = re.sub(r"\n{3,}", "\n\n", out).strip("\n")
+    stats = {"status": status,
+             "read": sum(1 for r in readings.values() if r and r["kind"] != "decoration"),
+             "formulas": sum(1 for r in readings.values() if r and r["kind"] == "formula")}
+    return out, figures, stats
+
+
+def image_sections(sections: list[dict], figures: dict[int, dict]) -> list[dict]:
+    """Each figure paragraph → an image section: its picture for the viewer, its
+    reading for the model (chunk_sections sends `reading`)."""
+    out = []
+    for s in sections:
+        m = IMG_MARK_RE.fullmatch((s.get("content") or "").strip())
+        if m and int(m.group(1)) in figures:
+            f = figures[int(m.group(1))]
+            s = {**s, "kind": "image", "content": None, "image_bytes": f["png"],
+                 "reading": as_text(f["reading"], f["where"], True)}
+            if f["reading"] and f["reading"]["kind"] != "decoration":
+                s["description"] = description(f["reading"])
+        elif s.get("content") and IMG_MARK_RE.search(s["content"]):
+            s = {**s, "content": IMG_MARK_RE.sub("", s["content"]).strip()}
+        out.append(s)
+    return out

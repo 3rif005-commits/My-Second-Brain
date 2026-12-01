@@ -43,6 +43,10 @@ export interface WsElement {
   content: string | null;
   image_path: string | null;
   image_url?: string;
+  /** what a picture shows, read once (backend services/workspace/pictures.py) */
+  description?: string | null;
+  /** a formula's LaTeX, including one read from a picture */
+  latex?: string | null;
 }
 
 export interface NoteAnchor {

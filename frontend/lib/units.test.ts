@@ -311,3 +311,18 @@ describe("a study guide, part by part", () => {
     expect(st.validated).toBe(2);
   });
 });
+
+describe("a source figure placed in a guide chapter", () => {
+  it("lands as an image block with its caption, inside its section", async () => {
+    const blocks = await parseDraft(
+      '<h2 data-unit="1">Ch</h2><h3 data-anchor="1:p:3" data-unit="1.1">Sec</h3><p>words</p>'
+      + '<figure><img src="https://s.test/f3.png?t=a&amp;b=c" alt="Example 1 (p. 3)">'
+      + '<figcaption>Example 1 (p. 3)</figcaption></figure>'
+      + '<h3 data-anchor="1:p:4" data-unit="1.2">Next</h3>');
+    const types = blocks.map((b: AnyBlock) => b.type);
+    const img = blocks.find((b: AnyBlock) => b.type === "image");
+    expect(img?.props.url).toBe("https://s.test/f3.png?t=a&b=c");
+    expect(img?.props.caption).toBe("Example 1 (p. 3)");
+    expect(types.indexOf("image")).toBeLessThan(types.lastIndexOf("heading"));
+  });
+});
