@@ -240,7 +240,16 @@ def vector_figures(page, exclude: list | tuple = (), images: list | tuple = ()) 
     return out
 
 
-def extract_pdf(path: str, max_pages: int = 300) -> dict:
+#: Where a picture sits in a page's text, when extract_pdf(mark_pictures=True):
+#: services/workspace/pictures.py replaces each with what the picture says (a
+#: formula's LaTeX, a chart's reading) or removes it. Never reaches a chunk.
+PICTURE_MARK = "\u27e6pic:{}\u27e7"
+PICTURE_MARK_RE = re.compile("\u27e6pic:(\\d+)\u27e7")
+
+
+def extract_pdf(path: str, max_pages: int = 300, mark_pictures: bool = False) -> dict:
+    """`mark_pictures`: put PICTURE_MARK.format(i) in the page text where
+    picture `elements[i]` sits — the place its reading goes."""
     import fitz  # pymupdf
 
     doc = fitz.open(path)
@@ -440,6 +449,18 @@ def extract_pdf(path: str, max_pages: int = 300) -> dict:
             idx = next((i for i, y in enumerate(line_tops) if y > top), len(page_lines))
             page_lines.insert(idx, md)
             line_tops.insert(idx, top)
+
+        # Each picture's place, the same way: an equation set as an image sits
+        # between "is described by the model" and its number "(6)", and that is
+        # where its LaTeX belongs (live 2026-12-01: every display equation of a
+        # 9-page lecture was a picture; the model got "(6)" and nothing else).
+        if mark_pictures:
+            pics = [(e["bbox"][1], i) for i, e in enumerate(elements)
+                    if e["page"] == pno + 1 and e["element_type"] == "image" and e.get("bbox")]
+            for top, i in sorted(pics):
+                idx = next((k for k, y in enumerate(line_tops) if y > top), len(page_lines))
+                page_lines.insert(idx, PICTURE_MARK.format(i))
+                line_tops.insert(idx, top)
 
         # A bookmark whose title isn't any block's text (set in an image, worded
         # differently) still starts its chapter on this page.

@@ -76,6 +76,8 @@ def _insert_elements(resource: dict, elements: list[dict]) -> None:
             "bbox": el.get("bbox"),
             "content": _pg_safe(el.get("content")),
             "image_path": image_path,
+            # what a picture says, read at processing (services/workspace/pictures.py)
+            **{k: el[k] for k in ("latex", "description", "described_at") if el.get(k)},
         })
     for start in range(0, len(rows), 200):
         db.table("resource_elements").insert(rows[start:start + 200]).execute()
@@ -231,7 +233,7 @@ def _process_resource(resource_id: str) -> None:
                 tmp_path = tmp.name
             try:
                 if suffix == ".pdf":
-                    data = extract_pdf(tmp_path)
+                    data = extract_pdf(tmp_path, mark_pictures=True)
                     meta.update({"pages": data["page_count"],
                                  "page_sizes": data["page_sizes"],
                                  # its charts drawn as lines are already elements
@@ -248,7 +250,6 @@ def _process_resource(resource_id: str) -> None:
                         doc.close()
                     except Exception:
                         pass
-                    _insert_elements(resource, data["elements"])
                     pages_text = data["pages_text"]
                     textless = data.get("textless_pages") or []
                     if textless:
@@ -266,6 +267,20 @@ def _process_resource(resource_id: str) -> None:
                             pages_text[pno - 1] = f"[page {pno}]\n{text}"
                         meta["scanned_pages"] = len(textless)
                         meta["scanned_pages_read"] = len(read)
+                    # Every picture read once and written into the text where it
+                    # sits: equations as LaTeX, charts with their values. Without
+                    # this the model never sees them (services/workspace/pictures.py).
+                    from services.workspace import pictures
+                    from services.ai import usage as usage_log
+                    with usage_log.annotate(surface="workspace", job="pictures", trigger="auto",
+                                            note_id=resource.get("note_id"),
+                                            user_id=resource["user_id"]):
+                        pages_text, pics = pictures.read_into(
+                            tmp_path, data["elements"], pages_text, resource["user_id"],
+                            skip_pages=textless)
+                    meta[pictures.FLAG] = pics.pop("status")
+                    meta["pictures"] = pics
+                    _insert_elements(resource, data["elements"])
                     _insert_chunks(resource, chunk_pages(pages_text))
                 else:
                     # md/txt: split into sections, exactly like a website. The

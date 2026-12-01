@@ -1253,6 +1253,10 @@ def _runner(note_id: str, user_id: str) -> tuple[Runner, list[str], object]:
     skill = skill_run.registry().get(SKILL)
     if skill is None:
         raise ValueError(f"No job named {SKILL!r}.")
+    # Its PDFs' pictures read into their text first (equations, charts): once per
+    # source, a no-op after (services/workspace/pictures.py).
+    from services.workspace import pictures
+    pictures.ensure(note_id, user_id)
     blocks, source_ids = skill_run._blocks_for(note_id)
     blocked = skill_run._runnable(skill, len(source_ids))
     if blocked:

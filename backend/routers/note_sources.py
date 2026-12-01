@@ -408,7 +408,25 @@ def list_sources(note_id: str, authorization: str = Header()):
     _own_note(note_id, user_id)
     rows = (get_supabase().table("note_resources").select("*")
             .eq("note_id", note_id).order("order_index").execute().data or [])
+    # A PDF processed before its pictures were read gets them read now, in the
+    # background, so chat sees its equations and figures too.
+    from services.workspace import pictures
+    if pictures.pending(rows):
+        pictures.kick(note_id, user_id)
     return [_source_public(r) for r in rows]
+
+
+@router.post("/sources/{source_id}/read-pictures")
+def read_source_pictures(source_id: str, force: bool = False, authorization: str = Header()):
+    """Read this PDF's pictures into its text now (force: again, ignoring what
+    was saved). → what was read."""
+    user_id = get_user_id(authorization)
+    r = _own_source(source_id, user_id)
+    from services.workspace import pictures
+    try:
+        return pictures.backfill(r, user_id, force=force)
+    except Exception as e:                          # noqa: BLE001
+        raise HTTPException(status_code=502, detail={"error": f"Reading the pictures failed: {e}"})
 
 
 @router.get("/library/sources")

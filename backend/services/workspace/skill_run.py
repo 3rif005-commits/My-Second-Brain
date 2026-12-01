@@ -226,6 +226,10 @@ def run_skill(note_id: str, user_id: str, skill_name: str,
                                   "error": f"No skill named {skill_name!r}."})
         return
 
+    # Its PDFs' pictures read into their text first (equations, charts): once per
+    # source, a no-op after (services/workspace/pictures.py).
+    from services.workspace import pictures
+    pictures.ensure(note_id, user_id)
     blocks, source_ids = _blocks_for(note_id)
     blocked = _runnable(skill, len(source_ids))
     if blocked:
@@ -381,6 +385,10 @@ def produce_skill_result(note_id: str, user_id: str, name: str,
     skill = registry().get(name)
     if skill is None or not skill.output:
         raise ValueError(f"No job named {name!r}.")
+    # Its PDFs' pictures read into their text first (equations, charts): once per
+    # source, a no-op after (services/workspace/pictures.py).
+    from services.workspace import pictures
+    pictures.ensure(note_id, user_id)
     blocks, source_ids = _blocks_for(note_id)
     blocked = _runnable(skill, len(source_ids))
     if blocked:

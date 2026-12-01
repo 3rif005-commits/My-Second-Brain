@@ -410,7 +410,8 @@ def write_sync(note_id: str, user_id: str) -> Iterator[dict]:
     from core.config import settings
     from services.ai import budget as budget_guard
     from services.ai import usage as usage_log
-    from services.workspace import chaptered, skill_run, units
+    from services.workspace import chaptered, pictures, skill_run, units
+    pictures.ensure(note_id, user_id)               # a plan made before pictures were read
     blocks, source_ids = skill_run._blocks_for(note_id)
     rows = units.load_rows(note_id, user_id)
     outline, focus = outline_from_rows(rows)
@@ -592,7 +593,9 @@ def redo(note_id: str, user_id: str, key: str, current_html: str, note: str = ""
     from services.ai import budget as budget_guard
     from services.ai import usage as usage_log
     from services.workspace import chaptered, skill_run, units
+    from services.workspace import pictures
     from services.workspace.anchors import repair_anchors
+    pictures.ensure(note_id, user_id)               # a plan made before pictures were read
     blocks, source_ids = skill_run._blocks_for(note_id)
     rows = units.load_rows(note_id, user_id)
     outline, focus = outline_from_rows(rows)
