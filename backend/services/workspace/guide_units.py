@@ -480,25 +480,26 @@ _LATEX_SPAN = re.compile(r'<[^>]*\sdata-latex="([^"]*)"[^>]*>.*?</[a-z]+>', re.I
 _H2_SPLIT = re.compile(r"(?=<h2\b)", re.I)
 
 
+def _as_text(html: str) -> str:
+    """HTML as readable lines: headings as #-lines, formulas as $…$."""
+    import html as html_mod
+    part = _LATEX_SPAN.sub(lambda m: f" ${html_mod.unescape(m.group(1))}$ ", html)
+    part = re.sub(r"<h([2-5])\b[^>]*>(.*?)</h\1>",
+                  lambda m: "\n" + "#" * int(m.group(1)) + " " + m.group(2) + "\n",
+                  part, flags=re.I | re.S)
+    part = re.sub(r"</(p|li|tr|div|blockquote|h[1-6])>|<br\s*/?>", "\n", part, flags=re.I)
+    text = html_mod.unescape(_TAGS.sub(" ", part))
+    text = "\n".join(re.sub(r"[ \t]+", " ", ln).strip() for ln in text.splitlines())
+    return re.sub(r"\n{2,}", "\n", text).strip()
+
+
 def approved_digest(before_html: str, cap: int = APPROVED_CAP) -> str:
     """The approved chapters as text the next call can read: headings kept as
     lines, formulas as $…$, every chapter given its fair share of `cap` (its
     start — headings and definitions — rather than only the last chapter)."""
     if not before_html.strip():
         return ""
-    import html as html_mod
-    chapters = []
-    for part in _H2_SPLIT.split(before_html):
-        part = _LATEX_SPAN.sub(lambda m: f" ${html_mod.unescape(m.group(1))}$ ", part)
-        part = re.sub(r"<h([2-5])\b[^>]*>(.*?)</h\1>",
-                      lambda m: "\n" + "#" * int(m.group(1)) + " " + m.group(2) + "\n",
-                      part, flags=re.I | re.S)
-        part = re.sub(r"</(p|li|tr|div|blockquote)>|<br\s*/?>", "\n", part, flags=re.I)
-        text = html_mod.unescape(_TAGS.sub(" ", part))
-        text = "\n".join(re.sub(r"[ \t]+", " ", ln).strip() for ln in text.splitlines())
-        text = re.sub(r"\n{2,}", "\n", text).strip()
-        if text:
-            chapters.append(text)
+    chapters = [t for t in (_as_text(part) for part in _H2_SPLIT.split(before_html)) if t]
     if not chapters:
         return ""
     share = max(300, cap // len(chapters) - 10)
@@ -510,6 +511,38 @@ def approved_digest(before_html: str, cap: int = APPROVED_CAP) -> str:
             c = (cut[:nl] if nl > share // 2 else cut) + " […]"
         out.append(c)
     return "\n\n".join(out)[:cap]
+
+
+STUDENT_NOTE = """
+
+WHAT THE STUDENT CHANGED in those chapters, by hand, before approving them. This
+is how they want their guide: it comes before the source's wording and before
+your habits. Follow every instruction or preference in it (names, notation,
+level of detail, what to leave out) in this chapter too.
+{changes}"""
+
+CHANGES_CAP = 4_000
+
+
+def student_changes(ai_html: str, now_html: str, cap: int = CHANGES_CAP) -> str:
+    """What the student changed in the approved chapters: the lines in the note
+    now that the AI did not write (added or reworded), and the AI's lines they
+    deleted. Lines are compared as text, so a moved block is not a change."""
+    if not ai_html.strip() or not now_html.strip():
+        return ""
+    norm = lambda ln: re.sub(r"\W+", " ", ln).strip().lower()  # noqa: E731
+    ai = [ln for ln in _as_text(ai_html).splitlines() if norm(ln)]
+    now = [ln for ln in _as_text(now_html).splitlines() if norm(ln)]
+    ai_set, now_set = {norm(x) for x in ai}, {norm(x) for x in now}
+    added = [ln for ln in now if norm(ln) not in ai_set]
+    removed = [ln for ln in ai if norm(ln) not in now_set and not ln.startswith("#")]
+    out = ""
+    if added:
+        out += "Added or reworded by the student:\n" + "\n".join(f"+ {ln}" for ln in added)
+    if removed:
+        out += ("\n" if out else "") + "Deleted by the student (leave such things out):\n" + \
+            "\n".join(f"- {ln[:300]}" for ln in removed)
+    return out[:cap]
 
 
 def redo_note(current_html: str, note: str) -> str:
@@ -548,11 +581,12 @@ def _write_section(outline: dict, n: int, title: str, pages: dict[int, set[int]]
 
 @privacy.reads_note
 def redo(note_id: str, user_id: str, key: str, current_html: str, note: str = "",
-         before_html: str = "") -> dict:
+         before_html: str = "", ai_html: str = "") -> dict:
     """Write one chapter or section again (or for the first time, from its
     mark); the version it replaces is kept for Back to old. `before_html`: the
     chapters before it as the student approved them (part by part), so a
-    chapter builds on them."""
+    chapter builds on them; `ai_html`: the same chapters as the AI wrote them, so
+    what the student changed by hand is told apart and followed first."""
     from datetime import datetime, timezone
     from core.config import settings
     from services.ai import budget as budget_guard
@@ -577,6 +611,9 @@ def redo(note_id: str, user_id: str, key: str, current_html: str, note: str = ""
             approved = approved_digest(before_html)
             if approved:
                 extra += APPROVED_NOTE.format(approved=approved)
+            changes = student_changes(ai_html, before_html)
+            if changes:
+                extra += STUDENT_NOTE.format(changes=changes)
             html, truncated = chaptered._write_chapter(n, outline, blocks, user_id, False, focus,
                                                        extra=extra)
             html, problems = land_chapter(note_id, user_id, ch, html, truncated, blocks,

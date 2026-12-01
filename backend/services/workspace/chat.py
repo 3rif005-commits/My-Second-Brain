@@ -182,6 +182,12 @@ def summarize_result(result: dict) -> str:
     if result.get("kind") == "units":
         # A worksheet's map: the list is in the note; nothing is solved yet.
         f = result.get("found") or {}
+        if result.get("guide"):
+            # A study guide's chapter map (Phase 3): nothing written yet.
+            n = f.get("chapters", 0)
+            return (f"planned {n} chapter{'s' if n != 1 else ''} — they're in the note, each with "
+                    "what it covers and its pages. Nothing is written yet: write it one chapter at "
+                    "a time (read, edit, Validate, then the next) or all at once")
         x = result.get("extended")
         if x is not None:
             # A second map on a note that already had one: only the missing parts went in.

@@ -303,3 +303,23 @@ def test_the_chat_is_told_a_guide_map_is_not_written_yet():
     from services.agent.engine import units_job_reply
     told = units_job_reply({"kind": "units", "guide": True, "found": {"chapters": 4}}, can_solve=False)
     assert "4 chapters" in told and "Write all" in told and "Nothing is written yet" in told
+
+
+def test_a_restored_chat_says_chapters_not_exercises():
+    from services.workspace.chat import summarize_result
+    line = summarize_result({"kind": "units", "guide": True, "found": {"chapters": 4}})
+    assert "planned 4 chapters" in line and "exercise" not in line and "Solve" not in line
+
+
+def test_what_the_student_changed_is_told_apart_and_sent_first(env):
+    ai = "<h2>Intro</h2><p>The agent acts in the environment.</p><p>A long aside on robots.</p>"
+    now = ("<h2>Intro</h2><p>My notation: I call the agent \"the learner\".</p>"
+           "<p>The agent acts in the environment.</p>")
+    ch = g.student_changes(ai, now)
+    assert '+ My notation: I call the agent "the learner".' in ch
+    assert "- A long aside on robots." in ch
+    assert "The agent acts" not in ch                     # unchanged lines are not changes
+    assert g.student_changes("", now) == "" and g.student_changes(ai, ai) == ""
+    units.redo("n", "u", "2", "", "", now, ai)
+    extra = env["calls"][-1]["extra"]
+    assert "WHAT THE STUDENT CHANGED" in extra and "the learner" in extra

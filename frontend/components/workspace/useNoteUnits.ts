@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { BlockEditorHandle } from "@/components/editor/BlockEditor";
 import { compactBlockHtml } from "@/components/editor/editorAI";
 import {
-  GUIDE, answersUnder, bindUnits, guideStep, isUntouchedSection, isUntouchedSkeleton, readDraftUnits, unitsApi,
+  GUIDE, aiSnapshot, answersUnder, bindUnits, guideStep, isUntouchedSection, isUntouchedSkeleton, readDraftUnits, unitsApi,
   type CheckResult, type FillOutcome, type Unit,
 } from "@/lib/units";
 
@@ -136,6 +136,7 @@ export function useNoteUnits(noteId: string,
       hooksRef.current?.landed?.(landed, html, sourceIds);
       await bindBlocks(landed, readDraftUnits(html));
       await refresh();
+      await snapChapter(key);
       return "filled";
     }
     if (key === "overview") {
@@ -224,15 +225,20 @@ export function useNoteUnits(noteId: string,
     const current = me.state === "planned" ? "" : compactBlockHtml(await ed.sectionHtml(head.id));
     // A chapter builds on the ones before it, as the note has them now (the
     // student's edits included): their notation, what they already explain.
-    let before = "";
+    // What the AI wrote of them, from this browser: the difference is what the
+    // student changed by hand, which the next chapter follows first.
+    let before = "", ai = "";
     if (me.kind === "chapter") {
       for (const c of unitsRef.current.filter((u) => u.kind === "chapter" && u.state !== "planned"
           && u.position < me.position).sort((a, b) => a.position - b.position)) {
         const b = c.block_id ? ed.getBlock(c.block_id) : undefined;
-        if (b) before += compactBlockHtml(await ed.sectionHtml(b.id)) + "\n";
+        if (!b) continue;
+        const now = compactBlockHtml(await ed.sectionHtml(b.id));
+        before += now + "\n";
+        ai += (aiSnapshot.get(noteId, c.key) ?? now) + "\n";
       }
     }
-    const res = await unitsApi.redo(noteId, key, current, note, before);
+    const res = await unitsApi.redo(noteId, key, current, note, before, ai);
     const now = blockOf(key);
     if (!now) throw new Error("That part was deleted while it was being written.");
     const blocks = structuredClone(ed.sectionBlocks(now.id));
@@ -248,8 +254,16 @@ export function useNoteUnits(noteId: string,
     hooksRef.current?.landed?.(landed, res.html, res.source_ids);
     await bindBlocks(landed, readDraftUnits(res.html));
     await refresh();
+    await snapChapter(me.kind === "chapter" ? key : me.parent_key ?? key);
     const first = landed[1]?.id ?? landed[0]?.id;
     if (first) ed.scrollToBlock(first);
+  };
+
+  /** A guide chapter as the AI just wrote it (its whole section, as the note has it). */
+  const snapChapter = async (chapterKey: string) => {
+    const ed = editorRef.current;
+    const head = blockOf(chapterKey);
+    if (ed && head) aiSnapshot.set(noteId, chapterKey, compactBlockHtml(await ed.sectionHtml(head.id)));
   };
 
   /** Back to old for a guide chapter or section. */

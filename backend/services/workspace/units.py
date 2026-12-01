@@ -1473,7 +1473,7 @@ async def solve_events(note_id: str, user_id: str, needs: dict[str, list[str]] |
 
 @privacy.reads_note
 def redo(note_id: str, user_id: str, key: str, current_html: str, note: str = "",
-         before_html: str = "") -> dict:
+         before_html: str = "", ai_html: str = "") -> dict:
     """Write one unit again; the version it replaces is kept for Back to old."""
     from datetime import datetime, timezone
     from core.config import settings
@@ -1481,7 +1481,7 @@ def redo(note_id: str, user_id: str, key: str, current_html: str, note: str = ""
     from services.ai import usage as usage_log
     from services.workspace import guide_units
     if guide_units.is_guide(load_rows(note_id, user_id)):
-        return guide_units.redo(note_id, user_id, key, current_html, note, before_html)
+        return guide_units.redo(note_id, user_id, key, current_html, note, before_html, ai_html)
     runner, source_ids, _ = _runner(note_id, user_id)
     rows = load_rows(note_id, user_id)
     plan = plan_from_rows(rows, source_ids)

@@ -74,6 +74,19 @@ export function guideStep(units: Unit[], busy: Set<string> = new Set()): GuideSt
   };
 }
 
+/** Each guide chapter as the AI last wrote it, kept in this browser: what the
+ *  student changed by hand before Validate is the difference, and the next
+ *  chapter follows it first. */
+export const aiSnapshot = {
+  id: (noteId: string, key: string) => `guide-ai:${noteId}:${key}`,
+  get(noteId: string, key: string): string | null {
+    try { return localStorage.getItem(this.id(noteId, key)); } catch { return null; }
+  },
+  set(noteId: string, key: string, html: string) {
+    try { localStorage.setItem(this.id(noteId, key), html); } catch { /* full or blocked */ }
+  },
+};
+
 /** A chapter's number in the plan, 1-based ("" when it is not a chapter). */
 export const chapterNo = (step: GuideStep, u?: Unit): string =>
   u ? String(step.chapters.findIndex((c) => c.key === u.key) + 1 || "") : "";
@@ -324,12 +337,13 @@ export const unitsApi = {
     json<{ keys: (string | null)[] }>(await fetch(`${base(noteId)}/${encodeURIComponent(key)}/rebind`, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ html }),
     })),
-  redo: async (noteId: string, key: string, currentHtml: string, note: string, beforeHtml = "") =>
+  redo: async (noteId: string, key: string, currentHtml: string, note: string, beforeHtml = "",
+                aiHtml = "") =>
     json<{ key: string; html: string; problems: Record<string, string[]>; usd: number | null;
            source_ids?: string[] }>(
       await fetch(`${base(noteId)}/${encodeURIComponent(key)}/redo`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ current_html: currentHtml, note, before_html: beforeHtml }),
+        body: JSON.stringify({ current_html: currentHtml, note, before_html: beforeHtml, ai_html: aiHtml }),
       })),
 };
 
