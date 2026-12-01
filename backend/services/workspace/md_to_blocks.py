@@ -40,6 +40,7 @@ _CELL_BREAK = re.compile(r"\s*<br\s*/?>\s*", re.IGNORECASE)
 _HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*(?:\{([^}]+)\})?\s*$")
 _FENCE = re.compile(r"^:::\s*([a-zA-Z]*)\s*$")
 _TOGGLE = re.compile(r"^\?\?\s*(.*)$")
+_CODE_FENCE = re.compile(r"^\s*```\s*([\w+#.-]*)")
 _MATH = re.compile(r"^\$\$\s*(.*?)\s*\$\$$")
 _TABLE_ROW = re.compile(r"^\|(.+)\|\s*$")
 _TABLE_SEP = re.compile(r"^\|[\s:|-]+\|\s*$")
@@ -114,8 +115,28 @@ def markdown_to_html(md: str) -> str:
         out.append("</tbody></table>")
         table = []
 
+    code: list[str] | None = None        # lines of an open ``` code block
+    code_lang = ""
+
     for raw in lines:
         line = raw.rstrip()
+
+        # ```lang … ``` is a code block, its lines kept exactly (a programming
+        # course's guide had its code read as paragraphs, `*` as italics).
+        if code is not None:
+            if re.match(r"^\s*```\s*$", line):
+                body = html.escape("\n".join(code), quote=False)
+                out.append(f'<pre><code class="language-{code_lang}">{body}</code></pre>')
+                code = None
+            else:
+                code.append(raw)
+            continue
+        opening = _CODE_FENCE.match(line)
+        if opening:
+            flush_table()
+            close_bullets()
+            code, code_lang = [], (opening.group(1) or "text").lower()
+            continue
 
         if _TABLE_ROW.match(line) and not _TABLE_SEP.match(line):
             close_bullets()
@@ -200,6 +221,9 @@ def markdown_to_html(md: str) -> str:
         close_bullets()
         out.append(f"<p>{_inline(line.strip())}</p>")
 
+    if code is not None:                # a fence the model never closed
+        out.append(f'<pre><code class="language-{code_lang}">'
+                   f'{html.escape(chr(10).join(code), quote=False)}</code></pre>')
     flush_table()
     close_bullets()
     # Close anything the model left open: an unbalanced document should still

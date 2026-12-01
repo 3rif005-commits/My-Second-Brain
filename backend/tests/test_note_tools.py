@@ -221,3 +221,42 @@ async def test_without_a_plan_the_solve_is_refused():
     stream = _Scripted([call("c1", "worksheet.solve", {"part": "2"}), say("ok")])
     events = await _collect(stream, workspace_note="note-1", note_turn=TURN)
     assert any(e["type"] == "tool_denied" and "no worksheet plan" in e["reason"] for e in events)
+
+
+# ── code blocks (live 2026-12-01: code came out as paragraphs or as a live page) ──
+
+def test_a_fenced_snippet_becomes_a_code_block_not_paragraphs():
+    out = note_tools.convert("```python\ndef f(a, b):\n    return a*b\n```")
+    assert out == '<pre><code class="language-python">def f(a, b):\n    return a*b</code></pre>'
+
+
+def test_html_code_to_read_is_kept_as_code_not_refused_or_run():
+    out = note_tools.convert('<p>The page:</p><pre><code class="language-html">'
+                             '<style>a{}</style><button>Go</button><script>go()</script>'
+                             '</code></pre>')
+    assert "&lt;script&gt;go()&lt;/script&gt;" in out and "<script>" not in out
+    assert "interactive" not in out
+
+
+def test_a_whole_page_in_one_html_fence_is_code():
+    out = note_tools.convert("```html\n<!doctype html>\n<style>p{}</style>\n<p>x</p>\n```")
+    assert out.startswith('<pre><code class="language-html">&lt;!doctype html&gt;')
+
+
+def test_app_html_wrapped_in_a_fence_is_still_unwrapped():
+    out = note_tools.convert("```html\n<h2>T</h2><p>hi</p>\n```")
+    assert out == "<h2>T</h2><p>hi</p>"
+
+
+def test_dollars_in_code_are_not_taken_for_broken_maths():
+    out = note_tools.convert("```bash\necho $HOME and $PATH\n```")
+    assert "echo $HOME and $PATH" in out
+
+
+def test_a_script_outside_code_is_still_refused():
+    with pytest.raises(NoteOpError):
+        note_tools.convert("<p>x</p><script>alert(1)</script>")
+
+
+def test_the_notice_names_code_blocks():
+    assert '<pre><code class="language-python">' in note_tools.NOTICE

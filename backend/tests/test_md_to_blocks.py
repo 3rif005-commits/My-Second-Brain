@@ -128,3 +128,13 @@ def test_a_definition_quote_and_numbered_steps_render_as_their_blocks():
     assert "<blockquote><p><strong>Q-value:</strong> expected return of an action.</p></blockquote>" in out
     assert "<ol><li>Observe the state</li><li>Pick an action</li></ol>" in out.replace("\n", "")
     assert "<ul><li>a fact</li></ul>" in out.replace("\n", "")
+
+
+def test_code_fence_becomes_a_code_block_kept_exactly():
+    out = markdown_to_html("Intro\n\n```js\nconst a = b*c < 2;  // *not italics*\n```\n\nAfter")
+    assert '<pre><code class="language-js">const a = b*c &lt; 2;  // *not italics*</code></pre>' in out
+    assert "<p>After</p>" in out
+
+
+def test_an_unclosed_code_fence_still_closes():
+    assert markdown_to_html("```\nx = 1").endswith('<pre><code class="language-text">x = 1</code></pre>')

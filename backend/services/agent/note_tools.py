@@ -197,12 +197,17 @@ something you could place yourself:
   ids work, and id1 … id2 can be deleted with through;
 - note.insert_live(after | replace, kind, code, title): a diagram (kind "mermaid": Mermaid
   source) or a live page (kind "html": a self-contained HTML/CSS/JS page — a graph, a
-  simulation, a calculator). Pass the code as is.
+  simulation, a calculator). Pass the code as is. ONLY when the student wants something
+  that runs or that they can click in the note.
 The html is this app's: <h2>–<h4>, <p>, lists, <table>, <blockquote>, maths as $…$ (inline)
 or $$…$$ (own line), callouts <div data-type="callout" data-callout-type="TIP|NOTE|IMPORTANT|
 WARNING|CAUTION|FORMULA|EXAM">…</div>, toggles <details><summary>…</summary>…</details>,
-colours <span data-style-type="textColor" data-value="red">…</span>. No <script> or <style>
-there — a page goes through note.insert_live.
+colours <span data-style-type="textColor" data-value="red">…</span>, inline code <code>…</code>,
+and CODE BLOCKS <pre><code class="language-python">…</code></pre> (any language: python, js,
+html, css, sql, c, java, bash…). Code the student asks to write, read, learn or copy — HTML
+included ("write the HTML for a form") — is a code block through note.insert, never a live
+page: the student sees and copies the code. Write the code as is inside the code block (or as
+a ```lang fence); it is kept exactly. No <script> or <style> outside a code block.
 Each change is shown to the student, who keeps or undoes it: make one change per call, in
 the place the student means, and say in one line what you changed — only what a tool
 result in this turn shows. Nothing changes without a tool call: never write that you
@@ -257,13 +262,54 @@ def _unfence(text: str) -> str:
     return m.group(1) if m else (text or "")
 
 
+# Code blocks (live 2026-12-01: "write the code" came out as paragraphs or as a
+# live page). A ```lang fence anywhere in the html becomes <pre><code>; markup
+# inside a code block is escaped, so a code sample's <script> or <div> stays text
+# to read instead of being rejected (which sent the model to note.insert_live)
+# or parsed away by the editor.
+_MD_CODE = re.compile(r"^[ \t]*```[ \t]*([\w+#.-]*)[^\n]*\n([\s\S]*?)\n?[ \t]*```[ \t]*$", re.M)
+_PRE = re.compile(r"(<pre\b[^>]*>\s*<code\b[^>]*>)([\s\S]*?)(</code>\s*</pre>)", re.I)
+_APP_HTML = re.compile(r"\s*<(h[1-6]|p|ul|ol|table|blockquote|details|pre|div\s+data-type)\b", re.I)
+_PAGE_BITS = re.compile(r"<(script|style|!doctype|html|head|body|form|button|input)\b", re.I)
+
+
+def _unwrap(raw: str) -> str:
+    """The whole html wrapped in one ```html fence is the model quoting its
+    answer: unwrap it — unless what is inside is code to show (a page, a
+    script), which becomes a code block."""
+    m = _FENCE.match(raw or "")
+    if not m:
+        return raw or ""
+    lang = re.match(r"\s*```\s*([\w+#.-]*)", raw).group(1).lower()
+    inner = m.group(1)
+    if lang in ("", "html") and _APP_HTML.match(inner) and not _PAGE_BITS.search(inner):
+        return inner
+    return raw
+
+
+def _code_blocks(src: str) -> str:
+    def fence(m: re.Match) -> str:
+        lang = (m.group(1) or "text").lower()
+        if lang == "mermaid":       # skill_html.diagrams draws it
+            return f'<pre><code class="language-mermaid">{_html.escape(m.group(2), quote=False)}</code></pre>'
+        return f'<pre><code class="language-{lang}">{_html.escape(m.group(2), quote=False)}</code></pre>'
+
+    def escape_inside(m: re.Match) -> str:
+        body = m.group(2)
+        if "<" in body:             # raw markup: written as is by the model
+            body = body.replace("<", "&lt;").replace(">", "&gt;")
+        return m.group(1) + body + m.group(3)
+
+    return _PRE.sub(escape_inside, _MD_CODE.sub(fence, src))
+
+
 def convert(raw: str) -> str:
     """The skills' dialect → the editor's HTML (formulas, diagrams), checked."""
     from services.workspace import skill_html
-    src = _unfence(raw).strip()
+    src = _code_blocks(_unwrap(raw)).strip()
     if not src:
         raise NoteOpError("The html is empty.")
-    if _SCRIPT.search(src):
+    if _SCRIPT.search(_PRE.sub(" ", src)):
         raise NoteOpError("No <script>, <style> or <iframe> in note html: a live page goes "
                           "through note.insert_live with kind \"html\".")
     if "<" not in src:
@@ -271,7 +317,8 @@ def convert(raw: str) -> str:
                       for p in re.split(r"\n\s*\n", src) if p.strip())
     out = skill_html.inline_math(skill_html.diagrams(skill_html._EMBED_ATTR.sub("", src)))
     left = _TEXT_DOLLARS.findall(re.sub(r"<[^>]+>", " ", re.sub(
-        r'<span[^>]*data-inline-content-type="inlineMath"[^>]*>.*?</span>', " ", out, flags=re.S)))
+        r'<span[^>]*data-inline-content-type="inlineMath"[^>]*>.*?</span>', " ",
+        _PRE.sub(" ", out), flags=re.S)))
     if left:
         raise NoteOpError(f"These formulas would show as text: {', '.join(left[:3])}. "
                           "Write valid LaTeX between single $…$.")

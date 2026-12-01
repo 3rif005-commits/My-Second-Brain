@@ -59,9 +59,6 @@ export function restoreEmbeddedBlocks(blocks: AnyBlock[], embedded: AnyBlock[][]
   return walk(blocks);
 }
 
-/** HTML that is a page to run, not a snippet to read: it styles, scripts or draws. */
-const LIVE_PAGE = /<(script|style|canvas|svg)\b/i;
-
 const MERMAID_FIRST =/^\s*(flowchart|graph|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|gantt|pie|mindmap|timeline|journey|quadrantChart|gitGraph|xychart-beta|sankey-beta|block-beta)\b/;
 
 /** An AI answer's Mermaid code block → the live diagram block, as the
@@ -76,12 +73,13 @@ export function mermaidToDiagrams(blocks: AnyBlock[]): AnyBlock[] {
         return { type: "interactive", props: { title: "Diagram", html: code.trim() }, children: [] };
       }
     }
-    // A chat answer's live page (```html with a style, a script or a canvas) → the live
-    // block. Before, the chat had no way to make one: "make an html block and write this
-    // code there" inserted it as text (live 2026-11-28). A plain HTML snippet stays code.
-    if (b?.type === "codeBlock" && b.props?.language === "html") {
+    // A chat answer's live page: a ```live fence, the model's explicit choice. Before
+    // (2026-11-28 → 12-01) any ```html with a style, a script or a canvas became a live
+    // block, so "write the HTML for a login page" always came out as a running page,
+    // never as code to read or copy. ```html is code now, whatever it holds.
+    if (b?.type === "codeBlock" && b.props?.language === "live") {
       const code = Array.isArray(b.content) ? b.content.map((c: AnyBlock) => c?.text ?? "").join("") : "";
-      if (LIVE_PAGE.test(code)) {
+      if (code.trim()) {
         return { type: "interactive", props: { title: "Interactive", html: code.trim(), view: "preview" }, children: [] };
       }
     }

@@ -1,15 +1,17 @@
 ---
 name: interactive-block-author
-description: Use when generating an interactive HTML/JS block — simulation, quiz, chart, calculator, timeline. Constrained to vanilla JS in a sandboxed iframe.
+description: Use when the student wants something that RUNS in the note — simulation, quiz, chart, calculator, timeline — as an interactive HTML/JS block in a sandboxed iframe. Not for code the student asked to read, learn or copy (that is a normal code block).
 priority: 4
 ---
 
 When asked to generate an interactive block, output ONE of these, **inside one code
-fence** — ```` ```mermaid ```` for a diagram, ```` ```html ```` for everything else.
+fence** — ```` ```mermaid ```` for a diagram, ```` ```live ```` (the page's HTML) for everything else.
+Only ```` ```live ```` becomes a running block: ```` ```html ```` stays a code block to read.
 In a block's own Ask AI, nothing else around the fence. In the chat, at most one
 short line before it saying what it shows: the chat turns that fence into a live
 block when it is inserted into the note (without the fence the chat reads the code as
-text — `*` becomes italics and `a*b` breaks; live 2026-11-28).
+text — `*` becomes italics and `a*b` breaks; live 2026-11-28). With the note tools, use
+note.insert_live instead of a fence.
 
 **The numbers come from the note and its sources, computed, never assumed.** Derive
 each parameter from the given data and say how in that one line (e.g. from
@@ -28,7 +30,7 @@ the data give 0.45). Show the given values as the sliders' defaults and mark the
    anything that is boxes and arrows — it is short and always renders cleanly.
 2. **A 3D model or scene**: a self-contained HTML snippet whose module script calls
    the built-in helper, which is already lit and framed:
-   ```html
+   ```live
    <script type="module">
    const s = await sbScene();          // { THREE, scene, frame, onFrame }
    const { THREE } = s;
@@ -75,7 +77,7 @@ Good examples by domain:
 - Charts → Canvas-drawn bar/line chart with hover
 
 Quiz template:
-```html
+```live
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 body{font-family:system-ui,sans-serif}

@@ -22,8 +22,8 @@ async function inserted(answer: string) {
   return mermaidToDiagrams((await editor.tryParseHTMLToBlocks(answerToHtml(answer))) as any[]);
 }
 
-it("an html fence holding a page becomes the live block, its code untouched", async () => {
-  const blocks = await inserted("Step response of Exercise 1:\n\n```html\n" + PAGE + "\n```");
+it("a live fence becomes the live block, its code untouched", async () => {
+  const blocks = await inserted("Step response of Exercise 1:\n\n```live\n" + PAGE + "\n```");
   const live = blocks.find((b) => b.type === "interactive");
   expect(live).toBeTruthy();
   expect(live.props.html).toContain("var wd=wn*Math.sqrt(1-z*z)");
@@ -34,4 +34,12 @@ it("a plain HTML snippet being discussed stays code", async () => {
   const blocks = await inserted("A link looks like:\n\n```html\n<a href=\"#\">x</a>\n```");
   expect(blocks.some((b) => b.type === "interactive")).toBe(false);
   expect(blocks.some((b) => b.type === "codeBlock")).toBe(true);
+});
+
+it("an html fence stays code even when it is a whole page (asked for code, not a page)", async () => {
+  const blocks = await inserted("Here is the HTML:\n\n```html\n" + PAGE + "\n```");
+  expect(blocks.some((b) => b.type === "interactive")).toBe(false);
+  const code = blocks.find((b) => b.type === "codeBlock");
+  expect(code.props.language).toBe("html");
+  expect(code.content.map((c: { text: string }) => c.text).join("")).toContain("<script>");
 });
