@@ -389,3 +389,23 @@ async def test_the_connection_is_read_to_its_end_so_the_next_round_reuses_it():
         await agent_stream._finish_body(it)
         break
     assert seen == ["data: [DONE]", "", "tail"]
+
+
+def test_one_line_changed_never_costs_the_section():
+    t = NoteTurn(note_id="n", acks=True, outline=[
+        {"id": "aaaa1111", "depth": 0, "type": "heading", "level": 5, "toggle": True, "text": "Static Gain"},
+        *({"id": f"bbbb000{i}", "depth": 1, "type": "paragraph", "text": f"Line {i} " + "x" * 80} for i in range(5))])
+    html = "<details><summary><h5>Static Gain</h5></summary><blockquote>K is the gain</blockquote></details>"
+    with pytest.raises(NoteOpError, match="(?s)bbbb0003.*shorten"):
+        note_tools.execute("note.replace", {"id": "aaaa1111", "html": html}, t)
+    _, op = note_tools.execute("note.replace", {"id": "aaaa1111", "html": html, "shorten": True}, t)
+    assert op["action"] == "replace"
+    note_tools.execute("note.replace", {"id": "bbbb0003", "html": "<p>Shorter</p>"}, t)
+
+
+def test_an_undo_tells_what_came_back():
+    t = turn()
+    told = note_tools.applied({"action": "undo", "summary": "Take back the last change"},
+                              {"ok": True, "outline": [{"id": "p9", "depth": 0, "type": "paragraph",
+                                                        "text": "Static gain K", "color": "green"}]}, t)
+    assert told["back_in_the_note"] == ["[p9] paragraph green: Static gain K"]

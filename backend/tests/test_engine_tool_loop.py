@@ -250,7 +250,7 @@ async def test_a_model_that_never_answers_gives_way_to_the_next(no_waiting):
         call("c1", "brain.search_brain", {"query": "x"}), say("Answered.")])
     with patch.object(engine, "execute_brain_tool", return_value={"matches": []}):
         events = await _collect(client, messages=[], fallbacks=[other])
-    assert client.served == ["claude-haiku-4-5", "claude-haiku-4-5", "other", "other"]   # and it stays
+    assert client.served == ["claude-haiku-4-5"] * 3 + ["other", "other"]   # and it stays
     assert any(e["type"] == "model" and e["model"] == "other" for e in events)
     assert events[-1]["content"] == "Answered."
 

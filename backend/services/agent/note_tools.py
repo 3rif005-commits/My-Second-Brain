@@ -270,11 +270,15 @@ SCHEMAS: list[dict] = [
          "html": {"type": "string", "description": "the new blocks, in this app's HTML"}},
          "required": ["after", "html"]}},
     {"name": "note.replace",
-     "description": "Rewrite one block of the open note (a heading: with what is nested under it), "
-                    "or with `through` every block from id to through.",
+     "description": "Rewrite one block of the open note (a heading: with ALL that is nested under it; "
+                    "to change one line of a section, give that line's own id), or with `through` "
+                    "every block from id to through.",
      "input_schema": {"type": "object", "properties": {
          "id": _ID, "html": {"type": "string", "description": "the new blocks, in this app's HTML"},
-         "through": _THROUGH}, "required": ["id", "html"]}},
+         "through": _THROUGH,
+         "shorten": {"type": "boolean", "description": "true only when the student asked for this "
+                                                       "part to be cut down or summarised"}},
+         "required": ["id", "html"]}},
     {"name": "note.delete",
      "description": "Remove a block from the open note (with what is nested under it), or with "
                     "`through` every block from id to through, in one change.",
@@ -460,6 +464,25 @@ def _keep_special(turn: NoteTurn, bid: str, through: str | None, html: str) -> N
                       "it, use note.delete.")
 
 
+def _keep_the_rest(turn: NoteTurn, bid: str, html: str) -> None:
+    """A section's heading replaced to change one line of it loses the rest (live
+    2026-12-02: "make that definition a quote" rewrote the heading and dropped the five
+    blocks after the quote). Less than half of the text: refused, with the lines."""
+    at = turn.index(bid)
+    n = turn.under(at)
+    if n < 2:
+        return
+    part = turn.outline[at:at + n + 1]
+    had = sum(len(str(b.get("text") or "")) for b in part)
+    if had < 120 or _text_len(html) >= had * 0.5:
+        return
+    lines = "\n".join(_line(b) for b in part[:30])
+    raise NoteOpError(f"This would replace {turn.label(bid)} AND the {n} blocks under it with much "
+                      "less: the rest would be lost. Rewrite only the block that changes, by its own "
+                      f"id:\n{lines}\n(When the student asked for this part to be cut down, pass "
+                      '"shorten": true.)')
+
+
 _KEEP_ID = re.compile(r'data-keep="([0-9a-zA-Z-]{4,})"')
 
 
@@ -594,6 +617,8 @@ def execute(tool: str, args: dict, turn: NoteTurn,
         html, recs = _html_op(turn, worksheet, _same_type(turn, bid, args.get("html") or "")
                               if not through else args.get("html") or "", at=bid)
         _keep_special(turn, bid, turn.resolve(args.get("through")) if through else None, html)
+        if not through and not args.get("shorten"):
+            _keep_the_rest(turn, bid, html)
         op = {"action": "replace", "target": bid, "html": html}
         if recs:
             op["inserts"] = recs
@@ -653,6 +678,7 @@ READ_CAP = 14_000
 def applied(op: dict, answer: dict, turn: NoteTurn) -> dict:
     """What the model is told once the browser has applied a change: what it did and
     the blocks it made, with their ids — the next change needs them."""
+    before = {(b.get("id"), b.get("type"), b.get("text")) for b in turn.outline}
     if answer.get("outline") is not None:
         turn.outline = list(answer["outline"])
     if op["action"] == "read":
@@ -679,6 +705,12 @@ def applied(op: dict, answer: dict, turn: NoteTurn) -> dict:
             out["and"] = f"{len(lines) - LANDED_LINES} more blocks"
     if answer.get("data"):
         out.update({k: v for k, v in answer["data"].items() if k not in out})
+    if op["action"] == "undo":
+        # What came back, as it is now: the reply said "restored as a green quote" of a
+        # plain line (live 2026-12-02).
+        back = [_line(b) for b in turn.outline
+                if (b.get("id"), b.get("type"), b.get("text")) not in before]
+        out["back_in_the_note"] = back[:20] or "nothing new: what the change had added is gone again"
     return out
 
 

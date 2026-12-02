@@ -73,7 +73,7 @@ CHAT_MAX_TOKENS = 8_192
 #: A round cut off at its length limit is retried once with this much room.
 CUT_RETRY_MAX_TOKENS = 16_384
 #: Tries of one model on a dropped connection, and the pause before each retry.
-RETRY_DELAYS = (1.0, 3.0, 6.0)
+RETRY_DELAYS = (0.5, 1.5, 4.0)
 #: What the model is told when a call is held for the user's Confirm click.
 APPROVAL_PENDING_REPLY = (
     "NOT DONE. This action was NOT performed and nothing has changed. It is "
@@ -1239,7 +1239,7 @@ async def _model_round(chain: list[Provider], messages: list[dict], tools: list[
             if force and tools and not transient(e):
                 force = False                           # it can't be told to call a tool
                 continue
-            again = transient(e) and tried < (1 if len(chain) > 1 else len(RETRY_DELAYS))
+            again = transient(e) and tried < (2 if len(chain) > 1 else len(RETRY_DELAYS))
             if again:
                 tried += 1
                 yield _ev({"type": "status", "content": f"{name}: {reason}. Trying again…"})

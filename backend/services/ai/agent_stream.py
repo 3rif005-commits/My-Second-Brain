@@ -40,9 +40,10 @@ from services import privacy
 #: past this the connection is dead (live: turns that hung until the proxy cut them).
 _READ_TIMEOUT = 150
 #: A gateway that drops a new connection (AI Grid, live 2026-11-28, 2026-12-02): give
-#: up on one connect fast. The retries are the engine's (it says so in the chat);
+#: up on one connect fast — a good one takes well under a second, and a fresh try
+#: helps more than waiting. The retries are the engine's (it says so in the chat);
 #: hidden ones here made 45 s of silence.
-_CONNECT_TIMEOUT = 9
+_CONNECT_TIMEOUT = 4.5
 
 
 def failure_reason(e: BaseException) -> str:
