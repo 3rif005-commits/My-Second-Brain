@@ -19,9 +19,11 @@ Failure policy:
 """
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import tempfile
+import threading
 
 from services.database import get_supabase
 from services.embedder import embed_batch
@@ -189,12 +191,18 @@ def resume_interrupted(limit: int = 20) -> int:
     return resumed
 
 
+#: PDFs and documents are read one at a time: two at once ran the 512 MB server out of
+#: memory, and the whole app answered 503 (live 2026-12-02).
+_READING = threading.Semaphore(1)
+_HEAVY = ("pdf", "document")
+
+
 def process_resource(resource_id: str) -> None:
     """Extract one source. Its text, figures and formulas go to models on the
     note's behalf, so the note's privacy level applies (services/privacy.py)."""
     from services import privacy
     try:
-        owner = (get_supabase().table("note_resources").select("note_id,user_id")
+        owner = (get_supabase().table("note_resources").select("note_id,user_id,kind")
                  .eq("id", resource_id).limit(1).execute().data or [])
     except Exception:                                    # noqa: BLE001
         owner = []
@@ -202,7 +210,8 @@ def process_resource(resource_id: str) -> None:
         return _process_resource(resource_id)
     # As the owner: their privacy levels, and their own skills (skill_store).
     from services.skill_store import as_user
-    with privacy.handling([owner[0]["note_id"]], str(owner[0]["user_id"])), \
+    one_at_a_time = _READING if owner[0].get("kind") in _HEAVY else contextlib.nullcontext()
+    with one_at_a_time, privacy.handling([owner[0]["note_id"]], str(owner[0]["user_id"])), \
             as_user(str(owner[0]["user_id"])):
         return _process_resource(resource_id)
 

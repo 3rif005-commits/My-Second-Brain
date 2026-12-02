@@ -124,6 +124,7 @@ _TOOL_MIN_TIER: dict[str, Tier] = {
     "workspace.list_sources":   Tier.EXTERNAL,
     "workspace.find_elements":  Tier.EXTERNAL,
     "workspace.search_source":  Tier.EXTERNAL,
+    "workspace.read_pages":     Tier.EXTERNAL,
     "workspace.insert_quote":   Tier.INTERNAL_API,
     "workspace.insert_formula": Tier.INTERNAL_API,
     "workspace.insert_table":   Tier.INTERNAL_API,
@@ -139,6 +140,9 @@ _TOOL_MIN_TIER: dict[str, Tier] = {
     "note.replace":             Tier.INTERNAL_API,
     "note.delete":              Tier.INTERNAL_API,
     "note.insert_live":         Tier.INTERNAL_API,
+    "note.read":                Tier.INTERNAL_API,
+    "note.move":                Tier.INTERNAL_API,
+    "note.undo":                Tier.INTERNAL_API,
     # Hands a worksheet part to the note's solver (the student keeps or goes back).
     "worksheet.solve":          Tier.INTERNAL_API,
     "worksheet.add_question":   Tier.INTERNAL_API,

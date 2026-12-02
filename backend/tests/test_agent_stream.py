@@ -319,7 +319,7 @@ async def test_a_chat_turn_keeps_thinking_with_room_to_answer(monkeypatch):
     monkeypatch.setattr(agent_stream.httpx, "AsyncClient", lambda **kw: client)
     _ = [e async for e in stream_agent(_qwen(), [{"role": "user", "content": "q"}], TOOLS, 2048)]
     assert "chat_template_kwargs" not in client.payload
-    assert client.payload["max_tokens"] == 6144
+    assert client.payload["max_tokens"] == 8192
 
 
 @pytest.mark.asyncio
@@ -366,7 +366,40 @@ def test_a_dropped_connection_fails_fast_and_is_tried_again(monkeypatch):
     async def run():
         return [e async for e in stream_agent(_qwen(), [{"role": "user", "content": "q"}], None, 100)]
     asyncio.run(run())
-    assert seen["timeout"].connect == 15 and seen["transport"] is not None
+    # Short, and no hidden retries: the engine tries again where the student can see it.
+    assert seen["timeout"].connect <= 10 and "transport" not in seen
+
+
+def test_a_failed_call_always_has_a_reason():
+    # Live 2026-12-02: httpx's ConnectTimeout has empty text, so the chat showed nothing.
+    import httpx as _httpx
+    for e in (_httpx.ConnectTimeout(""), _httpx.ReadTimeout(""), _httpx.RemoteProtocolError(""),
+              RuntimeError("")):
+        assert agent_stream.failure_reason(e).strip()
+    assert agent_stream.transient(_httpx.ConnectTimeout(""))
+    assert agent_stream.transient(RuntimeError("LLM error 503: busy"))
+    assert agent_stream.transient(RuntimeError("LLM error 429: slow down"))
+    assert not agent_stream.transient(RuntimeError("LLM error 401: bad key"))
+    assert not agent_stream.transient(ValueError("no"))
+
+
+@pytest.mark.asyncio
+async def test_rounds_of_a_turn_share_one_connection(monkeypatch):
+    made = []
+    monkeypatch.setattr(agent_stream.httpx, "AsyncClient",
+                        lambda **kw: made.append(1) or _Client(_Resp([])))
+    for _ in range(3):
+        _ = [e async for e in stream_agent(_qwen(), [{"role": "user", "content": "q"}], None, 100)]
+    assert len(made) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_forced_round_must_call_a_tool(monkeypatch):
+    client = _Client(_Resp([]))
+    monkeypatch.setattr(agent_stream.httpx, "AsyncClient", lambda **kw: client)
+    _ = [e async for e in stream_agent(_qwen(), [{"role": "user", "content": "q"}], TOOLS, 2048,
+                                       force_tool=True)]
+    assert client.payload["tool_choice"] == "required"
 
 
 @pytest.mark.asyncio

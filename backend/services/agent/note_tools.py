@@ -23,7 +23,10 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-NAMES = {"note.insert", "note.replace", "note.delete", "note.insert_live"}
+NAMES = {"note.insert", "note.replace", "note.delete", "note.insert_live",
+         "note.read", "note.move", "note.undo"}
+#: Need a page that answers (client_calls): a page loaded before 2026-12-02 can't.
+ACK_ONLY = {"note.read", "note.move", "note.undo"}
 
 #: Outline lines the model sees at most; the rest is folded.
 OUTLINE_LINES = 220
@@ -45,6 +48,13 @@ class NoteTurn:
     """The open note as the browser sent it: [{id, depth, type, text}], page order."""
     note_id: str
     outline: list[dict] = field(default_factory=list)
+    #: The page answers each change (services/agent/client_calls.py).
+    acks: bool = False
+    #: What the source tools made this turn: token → its record, for html that uses it.
+    inserts: dict[str, dict] = field(default_factory=dict)
+    #: Tokens put straight into the note (so the reply needn't carry them).
+    placed: set[str] = field(default_factory=set)
+    guide: "GuideTurn | None" = None
 
     def ids(self) -> list[str]:
         return [str(b.get("id")) for b in self.outline if b.get("id")]
@@ -117,12 +127,26 @@ _TYPE_NAMES = {"heading": "heading", "paragraph": "paragraph", "table": "table",
                "numberedListItem": "list item", "toggleListItem": "toggle", "image": "image"}
 
 
+_KINDS = {"bulletListItem": "bullet", "numberedListItem": "numbered", "checkListItem": "todo",
+          "toggleListItem": "toggle", "codeBlock": "code", "interactive": "live",
+          "math": "formula", "checkpoint": "source pill"}
+
+
 def _line(b: dict) -> str:
     bid = str(b.get("id") or "")[:SHORT]
     depth = int(b.get("depth") or 0)
-    kind = str(b.get("type") or "block")
-    if kind == "heading":
+    kind = _KINDS.get(str(b.get("type")), str(b.get("type") or "block"))
+    if b.get("type") == "heading":
         kind = f"h{b.get('level') or 2}"
+    # What it is made of, as the student sees it: a callout's kind, a toggle, a
+    # colour, a code block's language ("it should be a toggle, like the others" had
+    # no answer in the outline, live 2026-12-02).
+    if b.get("kind"):
+        kind += f" {b['kind']}"
+    if b.get("toggle"):
+        kind += " toggle"
+    if b.get("color"):
+        kind += f" {b['color']}"
     text = re.sub(r"\s+", " ", str(b.get("text") or "")).strip()[:110]
     return f"{'  ' * min(depth, 6)}[{bid}] {kind}" + (f": {text}" if text else "")
 
@@ -182,61 +206,88 @@ def render_outline(turn: NoteTurn, budget: int = OUTLINE_LINES) -> str:
 
 NOTICE = """
 CHANGING THE OPEN NOTE. The note beside you is outlined at the end of the user's
-message, one block per line: [id] type: first words. INDENTATION IS NESTING: a heading
-holds its section as children, so the lines indented under it are that section. To
-change the note, use the note tools — never ask the student to paste or insert
-something you could place yourself:
+message, one block per line: [id] type: first words. INDENTATION IS NESTING: lines
+indented under a block are inside it (a toggle's or heading's section). To change the
+note, use the note tools. The student never has to click, paste or insert anything:
+everything happens through you, in this chat.
+- note.read(id, through?): a block's or section's full html, as it is now. Read before you
+  change how something looks, and before you explain what is wrong in the note. To make one
+  part look like another, read the good one and copy its markup;
 - note.insert(after, html): new blocks right after a block, at that block's level
-  ("start" / "end" for the ends of the note). After a section's heading = after the
-  whole section; after a line inside a section = inside that section. A new section
-  of its own goes after the previous section's heading, not after its last line;
-- note.replace(id, html): one block rewritten — a heading is replaced WITH its section;
-- note.delete(id, through?): one block — a heading goes WITH its whole section; with
-  `through`, every block from id to through (same level, page order) in ONE call;
-- a line "[… 12 blocks folded: [id1] … [id2] …]" stands for blocks not shown: their
-  ids work, and id1 … id2 can be deleted with through;
+  ("start" / "end" for the ends of the note). After a nested section's heading = after the
+  whole section; after a line inside a section = inside that section;
+- note.replace(id, html, through?): blocks rewritten — with `through`, every block from id
+  to through in ONE call; a heading is replaced WITH what is nested under it;
+- note.delete(id, through?): one block, or every block from id to through (same level);
+- note.move(id, after, through?): blocks moved elsewhere, kept exactly as they are;
+- note.undo(steps?): takes back your last change(s), in this message or an earlier one;
+- a line "[… 12 blocks folded: [id1] … [id2] …]" stands for blocks not shown: their ids work;
 - note.insert_live(after | replace, kind, code, title): a diagram (kind "mermaid": Mermaid
   source) or a live page (kind "html": a self-contained HTML/CSS/JS page — a graph, a
   simulation, a calculator). Pass the code as is. ONLY when the student wants something
   that runs or that they can click in the note.
-The html is this app's: <h2>–<h4>, <p>, lists, <table>, <blockquote>, maths as $…$ (inline)
-or $$…$$ (own line), callouts <div data-type="callout" data-callout-type="TIP|NOTE|IMPORTANT|
-WARNING|CAUTION|FORMULA|EXAM">…</div>, toggles <details><summary>…</summary>…</details>,
-colours <span data-style-type="textColor" data-value="red">…</span>, inline code <code>…</code>,
-and CODE BLOCKS <pre><code class="language-python">…</code></pre> (any language: python, js,
-html, css, sql, c, java, bash…). Code the student asks to write, read, learn or copy — HTML
-included ("write the HTML for a form") — is a code block through note.insert, never a live
-page: the student sees and copies the code. Write the code as is inside the code block (or as
-a ```lang fence); it is kept exactly. No <script> or <style> outside a code block.
-Each change is shown to the student, who keeps or undoes it: make one change per call, in
-the place the student means, and say in one line what you changed — only what a tool
-result in this turn shows. Nothing changes without a tool call: never write that you
-inserted, removed or drew something you did not call a tool for.
+The html is this app's: <h2>–<h6>, <p>, lists, <table>, quotes <blockquote>, maths as $…$
+(inline) or $$…$$ (own line), callouts <div data-type="callout" data-callout-type="TIP|NOTE|
+IMPORTANT|WARNING|CAUTION|FORMULA|EXAM|OVERVIEW">…</div>, toggles <details><summary>…</summary>
+…</details> (a toggle HEADING: <details><summary><h5>…</h5></summary>…</details>), colours
+<span data-style-type="textColor" data-value="red">…</span>, inline code <code>…</code>, and
+CODE BLOCKS <pre><code class="language-python">…</code></pre> (any language). Code the student
+asks to write, read, learn or copy — HTML included — is a code block through note.insert,
+written whole, never a live page. A [[src:…]] token alone in a <p> becomes the real quote,
+figure, table or formula there. No source markers like [2] in the note.
+HOW TO WORK:
+- Do everything the student asked in this one message, change after change, then answer. Never
+  stop to ask them to say "continue", and don't ask permission for what they asked for.
+- Each change is applied at once and its result tells you what the note holds now, with the new
+  blocks' ids: use those ids next. "NOT DONE" means the note did not change: fix it and try
+  again, or tell the student it was not done and why.
+- Nothing changes without a tool call. Never write that you changed something a tool result in
+  this message doesn't show. When the student says something is wrong or missing, look
+  (note.read, the sources) before you answer, and never make up a cause.
+- Change only what they asked about; keep the rest of a block you rewrite.
 """.strip()
 
 
+_ID = {"type": "string", "description": "a block id from the outline"}
+_THROUGH = {"type": "string", "description": "optional: the last block of the run, at the same "
+                                             "level as id"}
+
 SCHEMAS: list[dict] = [
+    {"name": "note.read",
+     "description": "Read part of the open note in full, as html (its formats, callouts, toggles, "
+                    "colours included): one block with what is nested under it, a heading's whole "
+                    "section, or every block from id to through.",
+     "input_schema": {"type": "object", "properties": {"id": _ID, "through": _THROUGH},
+                      "required": ["id"]}},
     {"name": "note.insert",
      "description": "Add blocks to the open note after a block (its id from the outline), or "
-                    "at \"start\" / \"end\". The student keeps or undoes the change.",
+                    "at \"start\" / \"end\".",
      "input_schema": {"type": "object", "properties": {
          "after": {"type": "string", "description": "block id from the outline, or start / end"},
          "html": {"type": "string", "description": "the new blocks, in this app's HTML"}},
          "required": ["after", "html"]}},
     {"name": "note.replace",
-     "description": "Rewrite one block of the open note. A heading is replaced together with "
-                    "the section nested under it.",
+     "description": "Rewrite one block of the open note (a heading: with what is nested under it), "
+                    "or with `through` every block from id to through.",
      "input_schema": {"type": "object", "properties": {
-         "id": {"type": "string"}, "html": {"type": "string"}}, "required": ["id", "html"]}},
+         "id": _ID, "html": {"type": "string", "description": "the new blocks, in this app's HTML"},
+         "through": _THROUGH}, "required": ["id", "html"]}},
     {"name": "note.delete",
-     "description": "Remove a block from the open note (a heading: with its whole section). "
-                    "With `through`, remove every block from `id` to `through` — same level, "
-                    "page order — in one change.",
-     "input_schema": {"type": "object", "properties": {
-         "id": {"type": "string", "description": "the first (or only) block to remove"},
-         "through": {"type": "string", "description": "optional: the last block of the run, "
-                                                      "at the same level as id"}},
+     "description": "Remove a block from the open note (with what is nested under it), or with "
+                    "`through` every block from id to through, in one change.",
+     "input_schema": {"type": "object", "properties": {"id": _ID, "through": _THROUGH},
                       "required": ["id"]}},
+    {"name": "note.move",
+     "description": "Move a block (or a run of blocks) of the open note to another place, unchanged.",
+     "input_schema": {"type": "object", "properties": {
+         "id": _ID, "through": _THROUGH,
+         "after": {"type": "string", "description": "where: the block to put it after, or start / end"}},
+         "required": ["id", "after"]}},
+    {"name": "note.undo",
+     "description": "Take back the last change(s) you made to the open note, newest first. Works "
+                    "for changes from earlier messages too.",
+     "input_schema": {"type": "object", "properties": {
+         "steps": {"type": "integer", "description": "how many changes to take back (default 1)"}}}},
     {"name": "note.insert_live",
      "description": "Put a diagram (Mermaid) or a live HTML page (graph, simulation, "
                     "calculator) in the open note, after a block or in place of one.",
@@ -248,6 +299,10 @@ SCHEMAS: list[dict] = [
          "replace": {"type": "string", "description": "block id to replace instead"}},
          "required": ["kind", "code"]}},
 ]
+
+
+def schemas(turn: NoteTurn) -> list[dict]:
+    return [t for t in SCHEMAS if turn.acks or t["name"] not in ACK_ONLY]
 
 
 # ── checking and converting ─────────────────────────────────────────────────
@@ -303,6 +358,20 @@ def _code_blocks(src: str) -> str:
     return _PRE.sub(escape_inside, _MD_CODE.sub(fence, src))
 
 
+#: The chat's own [n] markers, after a word's space or punctuation: they mean something
+#: in a reply, nothing in the note (live 2026-12-02: "for this process. [4]").
+_CITE = re.compile(r"(?:[ \t\u00a0]+|(?<=[.,;:!?)]))(?:\[\d{1,2}\])+(?=[\s.,;:)<]|$)")
+_KEEP = re.compile(r"<pre\b[^>]*>[\s\S]*?</pre>|<code\b[^>]*>[\s\S]*?</code>|\$\$[\s\S]*?\$\$|\$[^$\n]+\$", re.I)
+
+
+def _no_citations(src: str) -> str:
+    out, pos = [], 0
+    for m in _KEEP.finditer(src):
+        out += [_CITE.sub("", src[pos:m.start()]), m.group(0)]
+        pos = m.end()
+    return "".join(out) + _CITE.sub("", src[pos:])
+
+
 def convert(raw: str) -> str:
     """The skills' dialect → the editor's HTML (formulas, diagrams), checked."""
     from services.workspace import skill_html
@@ -315,6 +384,7 @@ def convert(raw: str) -> str:
     if "<" not in src:
         src = "".join(f"<p>{_html.escape(p.strip(), quote=False)}</p>"
                       for p in re.split(r"\n\s*\n", src) if p.strip())
+    src = _no_citations(src)
     out = skill_html.inline_math(skill_html.diagrams(skill_html._EMBED_ATTR.sub("", src)))
     left = _TEXT_DOLLARS.findall(re.sub(r"<[^>]+>", " ", re.sub(
         r'<span[^>]*data-inline-content-type="inlineMath"[^>]*>.*?</span>', " ",
@@ -374,12 +444,73 @@ def _no_hand_written_exercise(html: str, worksheet: "WorksheetTurn | None") -> N
                           "write a worksheet exercise yourself.")
 
 
+TOKEN = re.compile(r"\[\[src:[0-9a-f]{6}\]\]")
+
+
+def _tokens(html: str, turn: NoteTurn) -> list[dict]:
+    """The source items this html places: their records, for the page to build."""
+    out = []
+    for tok in dict.fromkeys(TOKEN.findall(html)):
+        if not turn.acks:
+            raise NoteOpError("Put the [[src:…]] token in your reply, not in the note's html.")
+        rec = turn.inserts.get(tok)
+        if rec is not None:
+            out.append(rec)
+        turn.placed.add(tok)
+    return out
+
+
+_PLAIN_TAGS = re.compile(r"<[^>]+>")
+
+
+def _text_len(html: str) -> int:
+    return len(re.sub(r"\s+", " ", _PLAIN_TAGS.sub(" ", html or "")).strip())
+
+
+def _html_op(turn: NoteTurn, worksheet: "WorksheetTurn | None", raw: str, *,
+             at: str | None) -> tuple[str, list[dict]]:
+    _no_hand_written_exercise(raw, worksheet)
+    if turn.guide is not None:
+        _no_hand_written_chapter(raw, turn, at)
+    html = convert(raw)
+    return html, _tokens(html, turn)
+
+
 def execute(tool: str, args: dict, turn: NoteTurn,
             worksheet: "WorksheetTurn | None" = None) -> tuple[dict, dict]:
     """→ (what the model is told, the operation for the browser)."""
-    if tool == "note.delete":
+    if tool in ACK_ONLY and not turn.acks:
+        raise NoteOpError("This page is an older version: ask the student to reload it.")
+    through = args.get("through") not in (None, "")
+    if tool == "note.read":
         bid = turn.resolve(args.get("id"))
-        if args.get("through") not in (None, ""):
+        op: dict = {"action": "read", "target": bid}
+        if through:
+            op["through"] = turn.resolve(args.get("through"))
+            turn.run(bid, op["through"])
+        what = f"read the {turn.label(bid)}"
+    elif tool == "note.undo":
+        try:
+            steps = max(1, min(20, int(args.get("steps") or 1)))
+        except (TypeError, ValueError):
+            steps = 1
+        op = {"action": "undo", "steps": steps}
+        what = "take back the last change" if steps == 1 else f"take back the last {steps} changes"
+    elif tool == "note.move":
+        bid = turn.resolve(args.get("id"))
+        after = turn.resolve(args.get("after"), allow_ends=True)
+        op = {"action": "move", "target": bid, "after": after}
+        if through:
+            op["through"] = turn.resolve(args.get("through"))
+            ids, _ = turn.run(bid, op["through"])
+        else:
+            ids = [bid]
+        if after in ids:
+            raise NoteOpError("`after` is one of the blocks being moved.")
+        what = _where(turn, after, f"move the {turn.label(bid)}")
+    elif tool == "note.delete":
+        bid = turn.resolve(args.get("id"))
+        if through:
             last = turn.resolve(args.get("through"))
             ids, total = turn.run(bid, last)
             op = {"action": "delete", "target": bid, "through": last}
@@ -392,15 +523,28 @@ def execute(tool: str, args: dict, turn: NoteTurn,
                 f" and the {n} block{'s' if n != 1 else ''} under it" if n else "")
     elif tool == "note.replace":
         bid = turn.resolve(args.get("id"))
-        _no_hand_written_exercise(args.get("html") or "", worksheet)
-        op = {"action": "replace", "target": bid, "html": convert(args.get("html") or "")}
-        n = turn.under(turn.index(bid))
-        what = f"rewrite the {turn.label(bid)}" + (
-            f" and the {n} block{'s' if n != 1 else ''} under it" if n else "")
+        html, recs = _html_op(turn, worksheet, args.get("html") or "", at=bid)
+        op = {"action": "replace", "target": bid, "html": html}
+        if recs:
+            op["inserts"] = recs
+        if through:
+            if not turn.acks:
+                raise NoteOpError("`through` works after the student reloads the page; replace one "
+                                  "block at a time.")
+            op["through"] = turn.resolve(args.get("through"))
+            _, total = turn.run(bid, op["through"])
+            what = (f"rewrite {total} block{'s' if total != 1 else ''}, from the {turn.label(bid)} "
+                    f"to the {turn.label(op['through'])}")
+        else:
+            n = turn.under(turn.index(bid))
+            what = f"rewrite the {turn.label(bid)}" + (
+                f" and the {n} block{'s' if n != 1 else ''} under it" if n else "")
     elif tool == "note.insert":
         after = turn.resolve(args.get("after"), allow_ends=True)
-        _no_hand_written_exercise(args.get("html") or "", worksheet)
-        op = {"action": "insert", "after": after, "html": convert(args.get("html") or "")}
+        html, recs = _html_op(turn, worksheet, args.get("html") or "", at=after)
+        op = {"action": "insert", "after": after, "html": html}
+        if recs:
+            op["inserts"] = recs
         what = _where(turn, after, "add blocks")
     elif tool == "note.insert_live":
         block = live_block(str(args.get("kind") or ""), str(args.get("code") or ""),
@@ -418,6 +562,54 @@ def execute(tool: str, args: dict, turn: NoteTurn,
     op["note_id"] = turn.note_id
     op["summary"] = what[0].upper() + what[1:]
     return ({"proposed": what, "status": "shown to the student, who keeps or undoes it"}, op)
+
+
+def place_token(turn: NoteTurn, after: Any, record: dict) -> dict:
+    """A source tool called with `after`: its block goes into the note at once.
+    → the operation for the browser."""
+    where = turn.resolve(after, allow_ends=True)
+    turn.placed.add(str(record["token"]))
+    what = _where(turn, where, f"add the {record.get('kind') or 'item'}"
+                  + (f" ({record['label']})" if record.get("label") else ""))
+    return {"action": "insert", "after": where, "html": f"<p>{record['token']}</p>",
+            "inserts": [record], "note_id": turn.note_id, "summary": what[0].upper() + what[1:]}
+
+
+#: Lines of the note shown back after a change.
+LANDED_LINES = 40
+READ_CAP = 14_000
+
+
+def applied(op: dict, answer: dict, turn: NoteTurn) -> dict:
+    """What the model is told once the browser has applied a change: what it did and
+    the blocks it made, with their ids — the next change needs them."""
+    if answer.get("outline") is not None:
+        turn.outline = list(answer["outline"])
+    if op["action"] == "read":
+        html = str(answer.get("html") or "")
+        more = len(html) - READ_CAP
+        return {"html": html[:READ_CAP], **({"more": f"{more} characters not shown: read it in "
+                                             "smaller parts (a section at a time)."} if more > 0 else {})}
+    out: dict = {"done": op["summary"], "status": "applied in the note"}
+    landed = [str(x) for x in answer.get("landed") or []]
+    if landed:
+        roots = set(landed)
+        lines, under = [], None
+        for b in turn.outline:
+            d = int(b.get("depth") or 0)
+            if str(b.get("id")) in roots:
+                under = d if under is None or d <= under else under
+                lines.append(_line(b))
+            elif under is not None and d > under:
+                lines.append(_line(b))
+            else:
+                under = None
+        out["now_in_the_note"] = lines[:LANDED_LINES]
+        if len(lines) > LANDED_LINES:
+            out["and"] = f"{len(lines) - LANDED_LINES} more blocks"
+    if answer.get("data"):
+        out.update({k: v for k, v in answer["data"].items() if k not in out})
+    return out
 
 
 def _where(turn: NoteTurn, after: str, verb: str) -> str:
@@ -442,10 +634,28 @@ SOLVE_TOOL = {
                    "asks to solve, continue, finish or redo an exercise — never solve it in the chat.",
     "input_schema": {"type": "object", "properties": {
         "part": {"type": "string", "description": "the exercise or part: its key from the plan "
-                                                  "(\"2\", \"2.3\") or its label (\"Exercise 2\")"},
+                                                  "(\"2\", \"2.3\") or its label (\"Exercise 2\"); \"all\" "
+                                                  "for everything not solved yet; \"revision\" for the "
+                                                  "revision sheet"},
         "note": {"type": "string", "description": "optional: what the student wants different, "
                                                   "in their words (for a redo)"}},
         "required": ["part"]},
+}
+
+CHECK_TOOL = {
+    "name": "worksheet.check",
+    "description": "Check the worksheet's written answers: each is solved again blind and compared. "
+                   "Returns what agrees and what differs.",
+    "input_schema": {"type": "object", "properties": {
+        "part": {"type": "string", "description": "an exercise or part, or \"all\""}},
+        "required": ["part"]},
+}
+
+RESTORE_PART_TOOL = {
+    "name": "worksheet.restore",
+    "description": "Put back the version of an exercise or part from before its last rewrite.",
+    "input_schema": {"type": "object", "properties": {
+        "part": {"type": "string", "description": "the exercise or part"}}, "required": ["part"]},
 }
 
 ADD_TOOL = {
@@ -523,9 +733,10 @@ def render_plan(w: WorksheetTurn, present: set[str] | None = None) -> str:
 
 WORKSHEET_NOTICE = """
 THE OPEN NOTE HAS A WORKSHEET PLAN (in <worksheet_plan> with the user's message). To solve,
-continue, finish or redo an exercise or part, call worksheet.solve — the note writes it with
-the worksheet's rules and checks. NEVER solve a plan's exercise in the chat; say in one line
-that it is being written in the note. For an exercise the plan lacks, run the solve-worksheet
+continue, finish or redo an exercise or part — or "all" of them — call worksheet.solve: the note
+writes it with the worksheet's rules and checks and tells you when it is there. worksheet.check
+checks written answers; worksheet.restore puts an earlier version back. The student never has to
+click anything. NEVER solve a plan's exercise in the chat. For an exercise the plan lacks, run the solve-worksheet
 job, which adds it to the plan — then call worksheet.solve for it in the same turn. For ONE
 question the plan missed, call worksheet.add_question with the sheet's words, then worksheet.solve.
 A part the plan marks NO LONGER IN THE NOTE is written back by worksheet.solve too: the note puts
@@ -535,16 +746,310 @@ note may still be writing it.
 """.strip()
 
 
-def solve_op(args: dict, w: WorksheetTurn) -> tuple[dict, dict]:
-    u = w.resolve(args.get("part"))
+def solve_op(args: dict, w: WorksheetTurn, tool: str = "worksheet.solve") -> tuple[dict, dict]:
+    part = str(args.get("part") or "").strip()
     note = str(args.get("note") or "").strip()[:500]
+    low = part.lower()
+    if tool == "worksheet.check":
+        key = "" if low in ("", "all", "everything", "*") else w.resolve(part)["key"]
+        what = "check all the answers" if not key else f"check {w.resolve(part).get('title') or key}"
+        return _under_way(what), {"note_id": w.note_id, "key": key or "*", "note": "", "redo": False,
+                                  "action": "check", "summary": what[0].upper() + what[1:]}
+    if tool == "worksheet.solve" and low in ("all", "everything", "the rest", "rest", "*"):
+        what = "solve everything that is left"
+        return _under_way(what), {"note_id": w.note_id, "key": "*", "note": "", "redo": False,
+                                  "action": "all", "summary": what[0].upper() + what[1:]}
+    if tool == "worksheet.solve" and "revision" in low:
+        what = "write the revision sheet"
+        return _under_way(what), {"note_id": w.note_id, "key": "revision", "note": "", "redo": False,
+                                  "action": "sheet", "summary": what[0].upper() + what[1:]}
+    u = w.resolve(part)
+    if tool == "worksheet.restore":
+        what = f"put back the earlier version of {u.get('title') or u['key']}"
+        return _under_way(what), {"note_id": w.note_id, "key": u["key"], "note": "", "redo": True,
+                                  "action": "restore", "summary": what[0].upper() + what[1:]}
     redo = u.get("state") not in ("planned", None)
     what = f"{'rewrite' if redo else 'write'} {u.get('title') or u['key']} in the note"
+    return _under_way(what), {"note_id": w.note_id, "key": u["key"], "note": note, "redo": redo,
+                              "action": "write", "summary": what[0].upper() + what[1:]}
+
+
+def _under_way(what: str) -> dict:
     # "Done" while the solver was still writing (live 2026-11-30): the reply has
     # to say it is under way, not finished — the status line shows when it is.
-    return ({"started": what, "status": "STARTED, NOT FINISHED: the note is writing it now with "
-             "the worksheet solver (about a minute); its answer and checks appear there",
-             "tell_the_student": "say it is being written now and shows in the note in a "
-             "moment — never 'done' or 'written', it isn't yet"},
-            {"note_id": w.note_id, "key": u["key"], "note": note, "redo": redo,
-             "summary": what[0].upper() + what[1:]})
+    return {"started": what, "status": "STARTED, NOT FINISHED: the note is writing it now with "
+            "its own writer; the result and its checks appear there",
+            "tell_the_student": "say it is being written now and shows in the note in a "
+            "moment — never 'done' or 'written', it isn't yet"}
+
+
+def run_result(run: dict, answer: dict | None, turn: "NoteTurn | None") -> tuple[bool | None, str]:
+    """(done: True / False / None for still under way, what the model is told) once the
+    note has answered about a part it was asked to write."""
+    if answer is None:
+        return None, json.dumps(_under_way(run["summary"]))
+    if answer.get("outline") is not None and turn is not None:
+        turn.outline = list(answer["outline"])
+    data = answer.get("data") or {}
+    if not answer.get("ok"):
+        return False, (f"NOT DONE: {answer.get('error') or 'it could not be written'}. The note was not "
+                       "changed by this. Tell the student plainly, with the reason; try once more "
+                       "only if the reason looks temporary.")
+    return True, json.dumps({"done": run["summary"], "status": "in the note now", **data})
+
+
+# ── the open note's study guide (services/workspace/guide_units.py) ──────────
+#
+# Live 2026-12-02: "go ahead with chapter two" was hand-written in the chat, in
+# another format, because the guide's own writer sat behind buttons in the note.
+# The chat writes chapters with that writer now, and is told how it went.
+
+GUIDE_TOOL = {
+    "name": "guide.write",
+    "description": "Write, continue or rewrite a chapter (or one section) of the open note's study "
+                   "guide, with the study-guide writer, its format and its checks. The only way to "
+                   "write a chapter. Takes a minute or two; returns when it is in the note. Also puts "
+                   "back a planned chapter that is no longer in the note.",
+    "input_schema": {"type": "object", "properties": {
+        "part": {"type": "string", "description": "\"next\" (the first chapter not written yet), a "
+                                                  "chapter's number or title, a section's key from the "
+                                                  "plan (\"2.1\"), or \"all\" (every chapter not "
+                                                  "written yet)"},
+        "note": {"type": "string", "description": "optional: what the student wants, in their words, "
+                                                  "kept whole (level of detail, what to add or leave "
+                                                  "out, how to show things)"}},
+        "required": ["part"]},
+}
+
+RESTORE_TOOL = {
+    "name": "guide.restore",
+    "description": "Put back the version of a chapter or section from before its last rewrite.",
+    "input_schema": {"type": "object", "properties": {
+        "part": {"type": "string", "description": "the chapter's number or title, or a section's key"}},
+        "required": ["part"]},
+}
+
+GUIDE_NOTICE = """
+THE OPEN NOTE HAS A STUDY GUIDE (its plan is in <guide_plan> with the user's message). It is
+written chapter by chapter, in this chat:
+- "go on", "continue", "write chapter 2", "next", "looks good" → guide.write. It writes with the
+  student's own study-guide instructions and returns when the chapter is in the note. NEVER write
+  a chapter yourself with note.insert, and never tell the student to click something.
+- A whole chapter or section done again or differently → guide.write with that part and what they
+  want, in their words, as `note`.
+- A change inside what is written (a sentence, a figure, a colour, a quote, one concept) → the
+  note tools. Before you change the format, skill.load "study-guide" and note.read a part that is
+  already right, then follow exactly that format.
+- A chapter marked NOT IN THE NOTE: guide.write puts it back and writes it.
+- Plan the chapters again (workspace.run_job study-guide) only when the student asks for a new
+  plan in so many words: it throws the current plan away.
+After a chapter is written, say in one or two sentences what is in it and what the checks found,
+then offer the next chapter. Don't repeat its content.
+""".strip()
+
+
+@dataclass
+class GuideTurn:
+    """The open note's study-guide plan (rows of note_units)."""
+    note_id: str
+    rows: list[dict] = field(default_factory=list)
+
+    def chapters(self) -> list[dict]:
+        return sorted((r for r in self.rows if r.get("kind") == "chapter"),
+                      key=lambda r: r.get("position") or 0)
+
+    def number(self, row: dict) -> int:
+        return next((i for i, c in enumerate(self.chapters(), start=1) if c["key"] == row["key"]), 0)
+
+    def next(self) -> dict | None:
+        return next((c for c in self.chapters() if c.get("state") == "planned"), None)
+
+    def resolve(self, ref: Any) -> dict:
+        r = re.sub(r"\s+", " ", str(ref or "")).strip()
+        low = re.sub(r"^(?:the\s+)?", "", r.lower())
+        chapters = self.chapters()
+        if low in ("next", "continue", "next chapter", ""):
+            c = self.next()
+            if c is None:
+                raise NoteOpError("Every chapter of the plan is written. To change one, give its number.")
+            return c
+        if low in ("last", "last chapter", "final", "final chapter") and chapters:
+            return chapters[-1]
+        by_key = {str(u.get("key")): u for u in self.rows if u.get("key")}
+        if r in by_key:
+            return by_key[r]
+        bare = re.sub(r"^(?:chapter|chapitre|ch|section|part)\.?\s*", "", low)
+        words = {"one": 1, "first": 1, "two": 2, "second": 2, "three": 3, "third": 3, "four": 4,
+                 "fourth": 4, "five": 5, "fifth": 5, "six": 6, "sixth": 6}
+        n = words.get(re.sub(r"\s+chapter$", "", bare)) or (
+            int(m.group(1)) if (m := re.match(r"^0*(\d+)\b", bare)) and "." not in bare else None)
+        if n and 1 <= n <= len(chapters):
+            return chapters[n - 1]
+        hits = [u for u in self.rows if u.get("key") and bare and
+                bare in re.sub(r"\s+", " ", str(u.get("title") or "")).lower()]
+        if len(hits) == 1:
+            return hits[0]
+        raise NoteOpError(f"No chapter or section “{r}” in the guide's plan. Its chapters: "
+                          + "; ".join(f"{i} {c.get('title', '')[:40]}"
+                                      for i, c in enumerate(chapters, start=1))[:500]
+                          + ". To change text that is already in the note, use the note tools.")
+
+    def missing(self, row: dict, present: set[str]) -> bool:
+        return not row.get("block_id") or str(row["block_id"]) not in present
+
+
+def render_guide(g: GuideTurn, turn: NoteTurn) -> str:
+    """The plan, one line per chapter and section, and whether each is in the note."""
+    present = set(turn.ids())
+    states = {"planned": "not written", "written": "written", "checked": "written, approved",
+              "flagged": "written"}
+    lines = []
+    for i, c in enumerate(g.chapters(), start=1):
+        state = states.get(c.get("state"), str(c.get("state") or ""))
+        if c.get("state") == "flagged" and c.get("problems"):
+            state += " (checks: " + "; ".join(str(p) for p in c["problems"][:4])[:240] + ")"
+        if g.missing(c, present):
+            state += " — NOT IN THE NOTE" + ("" if c.get("state") == "planned" else " any more")
+        pages = "; ".join(f"p. {_runs_of(r.get('pages') or [])}" for r in c.get("rules") or [])
+        lines.append(f"Chapter {i}: {c.get('title')}" + (f" ({pages})" if pages else "") + f" — {state}")
+        for x in sorted((r for r in g.rows if r.get("parent_key") == c["key"]),
+                        key=lambda r: r.get("position") or 0):
+            lines.append(f"  section {x['key']}: {x.get('title')}")
+    planned = {re.sub(r"\W+", " ", str(c.get("title") or "")).strip().lower() for c in g.chapters()}
+    bound = {str(r.get("block_id")) for r in g.rows if r.get("block_id")}
+    other = [b for b in turn.outline if b.get("type") == "heading" and b.get("level") == 2
+             and str(b.get("id")) not in bound
+             and re.sub(r"\W+", " ", str(b.get("text") or "")).strip().lower() not in planned]
+    if other:
+        lines.append("In the note but not from this plan: "
+                     + "; ".join(str(b.get("text") or "")[:60] for b in other[:8]))
+    return "\n".join(lines[:120])
+
+
+def _runs_of(pages: list) -> str:
+    from services.workspace.guide_units import page_runs
+    return page_runs([p for p in pages if str(p).isdigit()])
+
+
+def guide_op(args: dict, g: GuideTurn, *, tool: str = "guide.write") -> dict:
+    """The run handed to the note: {note_id, key, note, redo, summary, action}."""
+    part = str(args.get("part") or "next").strip()
+    note = str(args.get("note") or "").strip()[:1500]
+    if tool == "guide.write" and part.lower() in ("all", "the rest", "rest", "everything"):
+        left = [c for c in g.chapters() if c.get("state") == "planned"]
+        if not left:
+            raise NoteOpError("Every chapter of the plan is written.")
+        if len(left) > 1:
+            return {"note_id": g.note_id, "key": "*", "note": note, "redo": False, "action": "all",
+                    "summary": f"Write the {len(left)} chapters left"}
+        part = left[0]["key"]
+    row = g.resolve(part)
+    if row.get("key") == "":
+        raise NoteOpError("Give a chapter's number, or \"next\".")
+    name = (f"chapter {g.number(row)}: {row.get('title')}" if row.get("kind") == "chapter"
+            else f"section {row['key']}: {row.get('title')}")
+    if tool == "guide.restore":
+        return {"note_id": g.note_id, "key": row["key"], "note": "", "redo": True,
+                "action": "restore", "summary": f"Put back the earlier version of {name}"}
+    redo = row.get("state") not in ("planned", None)
+    return {"note_id": g.note_id, "key": row["key"], "note": note, "redo": redo, "action": "write",
+            "summary": f"{'Rewrite' if redo else 'Write'} {name}"}
+
+
+def guide_report(run: dict, g: GuideTurn) -> dict:
+    """What the model is told about a chapter that landed: its sections, what its
+    checks found, and what comes next."""
+    out: dict = {}
+    if run.get("action") == "all":
+        out["chapters"] = [f"{g.number(c)}. {c.get('title')}: "
+                           + ("NOT written" if c.get("state") == "planned" else "written")
+                           + (f" (checks: {'; '.join(map(str, c['problems'][:3]))[:200]})"
+                              if c.get("problems") else "") for c in g.chapters()]
+    else:
+        row = next((r for r in g.rows if r.get("key") == run["key"]), None)
+        if row is not None:
+            if row.get("kind") == "chapter":
+                out["sections"] = [str(r.get("title")) for r in sorted(
+                    (r for r in g.rows if r.get("parent_key") == row["key"]),
+                    key=lambda r: r.get("position") or 0)]
+            problems = [str(p) for p in row.get("problems") or []]
+            out["checks"] = problems[:6] or "nothing found wrong"
+    nxt = g.next()
+    out["next"] = f"chapter {g.number(nxt)}: {nxt.get('title')}" if nxt else "every chapter is written"
+    return out
+
+
+_H2 = re.compile(r"<h[12][^>]*>(.*?)</h[12]>", re.I | re.S)
+#: More text than this, put by hand where a planned chapter goes, is the chapter.
+CHAPTER_SIZED = 700
+
+
+def _no_hand_written_chapter(html: str, turn: NoteTurn, at: str | None) -> None:
+    """A planned chapter is written by the guide's writer, never by hand (live
+    2026-12-02: chapter two hand-written in another format; and chapter one typed
+    under its "Not written yet.", with the plan still saying it wasn't written)."""
+    g = turn.guide
+    if g is None:
+        return
+    squash = lambda t: re.sub(r"\W+", " ", _html.unescape(_PLAIN_TAGS.sub(" ", t))).strip().lower()  # noqa: E731
+    planned = [c for c in g.chapters() if c.get("state") == "planned"]
+    titles = {squash(str(c.get("title") or "")): c for c in planned}
+    for m in _H2.finditer(html or ""):
+        c = titles.get(re.sub(r"^(?:chapter|ch)\s*\d+\s*", "", squash(m.group(1)))) \
+            or titles.get(squash(m.group(1)))
+        if c:
+            raise NoteOpError(f"Chapter {g.number(c)} is in the guide's plan: it is written with "
+                              f"guide.write (part \"{c['key']}\"), never by hand.")
+    if not at or at in ("start", "end") or _text_len(html) <= CHAPTER_SIZED:
+        return
+    blocks = {str(c["block_id"]): c for c in planned if c.get("block_id")}
+    here: dict | None = None
+    for b in turn.outline:
+        bid = str(b.get("id"))
+        if b.get("type") == "heading" and int(b.get("level") or 9) <= 2:
+            here = blocks.get(bid)
+        if bid == at:
+            break
+    if here is not None:
+        raise NoteOpError(f"That place is chapter {g.number(here)}, which isn't written yet: write it "
+                          f"with guide.write (part \"{here['key']}\"). Pass what the student asked "
+                          "for as its note.")
+
+
+def units_suggestions(guide: GuideTurn | None, worksheet: WorksheetTurn | None) -> list[dict]:
+    """What the student can say next, as one-tap messages: [{label, send, do} | {label, draft}].
+    `do` is the step itself: it runs whatever the model makes of the words."""
+    def tap(label: str, send: str, tool: str, **args) -> dict:
+        return {"label": label, "send": send, "do": {"tool": tool, "args": args}}
+    if guide is not None:
+        left = [c for c in guide.chapters() if c.get("state") == "planned"]
+        written = [c for c in guide.chapters() if c.get("state") != "planned"]
+        out = []
+        if left:
+            n = guide.number(left[0])
+            out.append(tap(f"Write chapter {n}", f"Write chapter {n}.", "guide.write", part=left[0]["key"]))
+            if len(left) > 1:
+                out.append(tap("Write all the rest" if written else "Write all chapters",
+                               "Write all the chapters that are left.", "guide.write", part="all"))
+        if written:
+            n = guide.number(written[-1])
+            out.append({"label": f"Change chapter {n}…", "draft": f"In chapter {n}, "})
+        elif left:
+            out.append({"label": "Change the plan…", "draft": "Plan the chapters again: "})
+        return out
+    if worksheet is not None:
+        tops = [u for u in worksheet.units() if u.get("parent_key") == ""]
+        left = [u for u in tops if u.get("state") == "planned"
+                and not any(k.get("parent_key") == u["key"] and k.get("state") != "planned"
+                            for k in worksheet.units())]
+        out = []
+        if left:
+            name = str(left[0].get("label") or left[0].get("title") or left[0]["key"])[:40]
+            out.append(tap(f"Solve {name}", f"Solve {name}.", "worksheet.solve", part=left[0]["key"]))
+            if len(left) > 1:
+                out.append(tap("Solve everything", "Solve all the exercises that are left.",
+                               "worksheet.solve", part="all"))
+        elif tops:
+            out.append(tap("Check my answers", "Check all the answers.", "worksheet.check", part="all"))
+        return out
+    return []

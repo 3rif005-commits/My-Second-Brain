@@ -1,5 +1,8 @@
 import { createClient } from "@/lib/supabase/server";
 
+// A chapter takes a minute or two to write while the chat waits for it.
+export const maxDuration = 300;
+
 export async function POST(req: Request) {
   const supabase = await createClient();
   const { data: { session } } = await supabase.auth.getSession();
@@ -20,6 +23,7 @@ export async function POST(req: Request) {
         Authorization: `Bearer ${session.access_token}`,
       },
       body: req.body,
+      signal: req.signal,               // Stop in the panel stops the work
       // @ts-expect-error — Node 18+ streaming bodies
       duplex: "half",
     });

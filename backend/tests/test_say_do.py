@@ -73,10 +73,11 @@ async def test_a_claim_with_no_tool_call_is_taken_back_and_sent_back_once():
 
 
 @pytest.mark.asyncio
-async def test_it_is_sent_back_only_once_and_the_receipt_flags_the_claim():
-    stream = _Scripted([say("Let me delete them now."), say("Deleting them now — I'm removing them.")])
+async def test_it_is_sent_back_twice_at_most_and_the_receipt_flags_the_claim():
+    stream = _Scripted([say("Let me delete them now."), say("I've deleted them."),
+                        say("Deleting them now — I'm removing them.")])
     events, record = await _run(stream)
-    assert len(stream.requests) == 2                              # no third round
+    assert len(stream.requests) == 3                              # no fourth round
     assert record.event()["unbacked_claim"] is True
 
 
@@ -212,7 +213,8 @@ def test_the_job_reply_names_the_part_to_solve_not_a_button():
                             "extended": {"added": 1, "kept": 2, "keys": ["3"]}}, can_solve=True)
     assert 'worksheet.solve with part "3"' in told and "Solve the rest" not in told
     first = units_job_reply({"kind": "units", "found": {"exercises": 1, "questions": 5}}, can_solve=True)
-    assert "Solve all" in first and "Don't solve it yourself" in first
+    assert 'worksheet.solve with "all"' in first and "Don't solve it in the chat" in first
+    assert "click" not in first and "button" not in first
 
 
 @pytest.mark.asyncio

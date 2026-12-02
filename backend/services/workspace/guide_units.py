@@ -163,6 +163,27 @@ def map_result(note_id: str, user_id: str, focus: str = "") -> dict | None:
             "solve": estimate_write(note_id, user_id)}
 
 
+def part_skeleton(note_id: str, user_id: str, key: str) -> dict:
+    """A chapter's heading, put back when it left the note (live 2026-12-02: a plan whose
+    chapters were all gone from the note could not be written at all). → {key, title,
+    html, after: the chapters before it, nearest first | before: the ones after it}."""
+    from services.workspace import skill_run, units
+    rows = units.load_rows(note_id, user_id)
+    outline, _ = outline_from_rows(rows)
+    keys = [c["key"] for c in outline["chapters"]]
+    row = next((r for r in rows if r["key"] == key), None)
+    chapter = key if key in keys else (row or {}).get("parent_key")
+    if chapter not in keys:
+        raise ValueError("That part is not in this guide's plan.")
+    i = keys.index(chapter)
+    blocks, _ = skill_run._blocks_for(note_id)
+    one = {"title": "", "chapters": [outline["chapters"][i]]}
+    html = skeleton_html(one, blocks).replace('<h2 data-unit="1">', f'<h2 data-unit="{chapter}">')
+    return {"key": chapter, "title": outline["chapters"][i]["title"], "guide": True,
+            "html": _H1.sub("", html).strip(),
+            "after": list(reversed(keys[:i])), "before": keys[i + 1:]}
+
+
 def outline_from_rows(rows: list[dict]) -> tuple[dict, str]:
     """The stored rows → the outline `chaptered` writes from, and the focus."""
     root = next((r for r in rows if r["key"] == ""), None)

@@ -247,6 +247,25 @@ PICTURE_MARK = "\u27e6pic:{}\u27e7"
 PICTURE_MARK_RE = re.compile("\u27e6pic:(\\d+)\u27e7")
 
 
+def _image_png(doc, page, xref: int, smask: int, rect) -> bytes | None:
+    """One picture of a page, as the reader sees it. A picture with a transparency mask
+    is drawn from the page: its own pixels, without the mask, are a black rectangle
+    (live 2026-12-02: black rectangles among a study guide's figures)."""
+    import fitz  # pymupdf
+    if smask:
+        clip = rect & page.rect
+        if clip.is_empty or clip.width < 24 or clip.height < 24:
+            return None
+        pix = page.get_pixmap(clip=clip, dpi=VECTOR_DPI)
+        return None if pix.is_unicolor else pix.tobytes("png")
+    pix = fitz.Pixmap(doc, xref)
+    if pix.is_unicolor:
+        return None                                 # a plain fill, not a picture
+    if pix.n - pix.alpha > 3:
+        pix = fitz.Pixmap(fitz.csRGB, pix)
+    return pix.tobytes("png")
+
+
 def extract_pdf(path: str, max_pages: int = 300, mark_pictures: bool = False) -> dict:
     """`mark_pictures`: put PICTURE_MARK.format(i) in the page text where
     picture `elements[i]` sits — the place its reading goes."""
@@ -325,13 +344,13 @@ def extract_pdf(path: str, max_pages: int = 300, mark_pictures: bool = False) ->
                     r = rects[0]
                     if r.width < 24 or r.height < 24:
                         continue  # skip decorative specks
-                    pix = fitz.Pixmap(doc, xref)
-                    if pix.n - pix.alpha > 3:
-                        pix = fitz.Pixmap(fitz.csRGB, pix)
+                    png = _image_png(doc, page, xref, img[1], r)
+                    if not png:
+                        continue
                     elements.append({
                         "page": pno + 1, "element_type": "image", "order_index": order,
                         "bbox": [r.x0, r.y0, r.x1, r.y1], "content": None,
-                        "image_bytes": pix.tobytes("png"),
+                        "image_bytes": png,
                     })
                     order += 1
                 except Exception:

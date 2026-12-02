@@ -12,10 +12,10 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { usePreferences } from "@/app/providers";
 import {
-  Send, History, SquarePen, X, Smartphone, Cloud, Check, Sparkles, Route, Lock, Zap, Brain, Eye, BookOpen,
+  Send, Square, History, SquarePen, X, Smartphone, Cloud, Check, Sparkles, Route, Lock, Zap, Brain, Eye, BookOpen,
   Paperclip, FileText, FilePlus2, Link2, Upload, Settings2, ChevronDown, Clock, Lightbulb, ListChecks, Search,
 } from "lucide-react";
-import { MessageList, type StreamItem } from "./MessageList";
+import { MessageList, type StreamItem, type Suggestion } from "./MessageList";
 import { ThreadHistory } from "./ThreadHistory";
 import { modeRequest, useMode, type Mode } from "./ModeToggle";
 import { PrivacyPrompt, slotLabel, type RouteInfo } from "./RouteBadge";
@@ -33,10 +33,12 @@ import { answerToHtml } from "@/lib/answerToHtml";
 import type { SourceInsert } from "@/lib/sourceInserts";
 import { getQuote, priceLine, queueJob, tonight, type BgJob } from "@/lib/backgroundJobs";
 import { offerDraft, stageDraft, undoDraft, type NoteDraft } from "@/lib/noteDraft";
-import { SOLVE_EVENT, UNIT_ADDED_EVENT, UNIT_RUN_EVENT, UNIT_RUN_STATE, type UnitRunDetail, type UnitRunState } from "@/lib/units";
+import { UNIT_ADDED_EVENT, UNIT_RUN_EVENT, UNIT_RUN_STATE, type UnitRunDetail, type UnitRunState } from "@/lib/units";
+import { sendAck } from "@/lib/chatAck";
+import type { ChatStep } from "@/lib/askChat";
 import { noteOpsFor, NOTE_OP_EVENT, type NoteOp, type NoteOpStateDetail } from "@/lib/noteOps";
 import { NoteOpsReview } from "./NoteOpsReview";
-import { turnReceipt, withReceipts } from "@/lib/turnReceipt";
+import { turnReceipt, withReceipts, type HistoryMessage } from "@/lib/turnReceipt";
 import type { SkillDraftProposal } from "@/lib/skills";
 
 const ACCEPTED_EXT = ACCEPTED_WORKSPACE_FILES.split(",");
@@ -63,6 +65,17 @@ export interface WorkspaceBinding {
   sessionNoteIds?: string[];
 }
 
+/** Text handed to the panel from the page: into the input, or (`send`) sent at once with
+ *  the step it stands for. A new nonce each time. */
+export interface PanelPrefill { text: string; nonce: number; send?: boolean; step?: ChatStep }
+
+/** No byte from the server for this long in the middle of an answer: it is gone. */
+const SILENCE_MS = 45_000;
+/** How often a long piece of work carries on by itself after one message's time limit. */
+const MAX_CONTINUES = 3;
+const CARRY_ON = "[App note, not the student: your work on my last message was cut at the app's time "
+  + "limit. Carry on with what is left of it now; don't start over and don't repeat what is done.]";
+
 interface ChatProps {
   threadId?: string | null;
   onThreadIdChange?: (id: string) => void;
@@ -71,7 +84,7 @@ interface ChatProps {
   /** Bumped by ⌘K: focus the input. */
   focusNonce?: number;
   /** Text to put in the input (a new nonce each time). */
-  prefill?: { text: string; nonce: number } | null;
+  prefill?: PanelPrefill | null;
   /** The conversation's first question, for the panel's tab ("" while there is none). */
   onTitle?: (title: string) => void;
   /** False while another tab of the panel is shown: it keeps running but stops polling. */
@@ -165,6 +178,10 @@ const MODEL_OPTIONS: { value: Mode; label: string; desc: string; icon: React.Rea
 export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, workspace, focusNonce, prefill, onTitle, active = true, bare = false, historyNonce, wide = false }: ChatProps = {}) {
   const { enterForNewLine } = usePreferences().preferences;
   const [items, setItems] = useState<StreamItem[]>([]);
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
+  // A message typed while an answer is being written: sent as soon as it ends.
+  const [queued, setQueued] = useState<{ text: string; step?: ChatStep } | null>(null);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -295,6 +312,7 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
   // cursor at the end, nothing sent until the user says so.
   useEffect(() => {
     if (!prefill) return;
+    if (prefill.send) { void send(undefined, { query: prefill.text, step: prefill.step }); return; }
     setInput(prefill.text);
     setCaret(prefill.text.length);
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -331,15 +349,7 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
       const res = await fetch(`/api/threads/${threadId}`);
       if (!res.ok) return;
       const t = await res.json();
-      const loaded: StreamItem[] = (t.messages ?? []).map(
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        (m: any, i: number) => m.role === "user"
-          ? { kind: "user" as const, id: `h-${i}`, content: m.content }
-          : { kind: "assistant" as const, id: `h-${i}`, content: m.content,
-              route: m.route as RouteInfo | undefined, private: m.private === true,
-              ...(Array.isArray(m.actions) ? { actions: m.actions } : {}) }
-      );
-      setItems(loaded);
+      setItems((t.messages ?? []).flatMap(storedItems));
     })();
   }, [threadId]);
 
@@ -411,7 +421,8 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
       const d = (e as CustomEvent<UnitRunState>).detail;
       if (!d) return;
       setItems((prev) => prev.map((it) => it.kind === "assistant" && it.unitRuns?.some((r) => r.id === d.id)
-        ? { ...it, unitRuns: it.unitRuns.map((r) => r.id === d.id ? { ...r, state: d.state, error: d.error } : r) }
+        ? { ...it, unitRuns: it.unitRuns.map((r) => r.id === d.id ? { ...r, state: d.state, error: d.error,
+            progress: d.progress ?? r.progress, said: d.said ?? r.said } : r) }
         : it));
     };
     window.addEventListener(UNIT_RUN_STATE, onRun);
@@ -432,24 +443,17 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
    *  question: only what came before it, without the question itself (it is
    *  added back as the last message). Private answers keep their flag so a
    *  cloud turn gets a placeholder instead of their text. */
-  function history(query: string, beforeId?: string) {
-    let list = items;
+  function history(query: string, beforeId?: string, from: StreamItem[] = items) {
+    let list = from;
     if (beforeId) {
-      const at = items.findIndex((i) => i.id === beforeId);
-      list = at >= 0 ? items.slice(0, at) : items;
+      const at = list.findIndex((i) => i.id === beforeId);
+      list = at >= 0 ? list.slice(0, at) : list;
       const convo = list.filter((i) => i.kind === "user" || i.kind === "assistant");
       const last = convo[convo.length - 1];
       if (last?.kind === "user") list = list.filter((i) => i.id !== last.id);
     }
     // What each past reply really did rides on the user message after it.
-    return withReceipts([
-      ...list.flatMap((i) => i.kind === "user" ? [{ role: "user", content: i.content }]
-        : i.kind === "assistant" && i.content
-          ? [{ role: "assistant", content: i.content, receipt: turnReceipt(i),
-               ...(i.private ? { private: true } : {}) }]
-          : []),
-      { role: "user", content: query },
-    ]);
+    return withReceipts([...list.flatMap(historyOf), { role: "user", content: query }]);
   }
 
   /** One agent turn. `where` scopes it to a note's sources (surface
@@ -461,28 +465,62 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
             /** Routing overrides from the privacy prompt or "Ask again on". */
             route?: { slot?: string; release?: string[]; withheld_ok?: boolean; override_of?: string };
             /** Replaying a question: history stops before this item. */
-            beforeId?: string },
-  ) {
-    const assistantId = uid();
+            beforeId?: string;
+            /** The question is in the stored thread already: asked again after a failure. */
+            retry?: boolean;
+            /** The step a tapped suggestion stands for. */
+            step?: ChatStep;
+            /** Carrying on past one message's time limit, in the same reply. */
+            carry?: { n: number; assistantId: string } },
+  ): Promise<void> {
+    const assistantId = opts.carry?.assistantId ?? uid();
     let pickedCard: string | null = null;
-    if (!opts.job) {
+    let carryOn = false;
+    if (opts.carry) {
+      patchItem(assistantId, (it) => it.kind === "assistant"
+        ? { ...it, streaming: true, status: "Carrying on…" } : it);
+    } else if (!opts.job) {
       setItems((prev) => [...prev, { kind: "assistant", id: assistantId, content: "", streaming: true,
         scopeNoteId: opts.where?.noteId, query }]);
     }
+    const said = (status?: string) => patchItem(assistantId, (it) => it.kind === "assistant" && it.status !== status
+      ? { ...it, status } : it);
+    /** The turn could not finish: told in the reply itself, never only below the list. */
+    const failed = (content: string) => {
+      if (opts.job) setError(content);
+      else patchItem(assistantId, (it) => it.kind === "assistant"
+        ? { ...it, failed: it.failed ? `${it.failed} ${content}` : content } : it);
+    };
+    // The free server sleeps when idle: the first answer of the day takes a minute.
+    const waking = setTimeout(() => said("Waking the server up (about a minute the first time)…"), 8000);
+    const inner = new AbortController();
+    const stop = () => inner.abort();
+    opts.signal?.addEventListener("abort", stop);
+    if (opts.signal?.aborted) inner.abort();
+    let silent = false;
+    let watch: ReturnType<typeof setTimeout> | undefined;
+    const alive = () => {
+      clearTimeout(watch);
+      watch = setTimeout(() => { silent = true; inner.abort(); }, SILENCE_MS);
+    };
     try {
       const res = await fetch("/api/agent", {
         method: "POST",
-        signal: opts.signal,
+        signal: inner.signal,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          thread_id: threadId,
+          thread_id: adoptedThreadRef.current && opts.carry ? adoptedThreadRef.current : threadId,
           query,
+          client_acks: true,
+          continues: opts.carry?.n ?? 0,
+          ...(opts.retry ? { retry: true } : {}),
+          ...(opts.step ? { do: opts.step } : {}),
           ...(opts.route?.slot ? modeRequest(opts.route.slot as Mode) : modeRequest(mode)),
           release: opts.route?.release ?? [],
           withheld_ok: opts.route?.withheld_ok ?? false,
           ...(opts.route?.override_of ? { override_of: opts.route.override_of } : {}),
           approvals: opts.approvals ?? [],
-          messages: history(query, opts.beforeId),
+          messages: opts.carry ? history(CARRY_ON, undefined, itemsRef.current) : history(query, opts.beforeId),
           ...(opts.where ? { surface: "workspace", current_note_id: opts.where.noteId,
                              session_note_ids: opts.where.sessionNoteIds ?? [],
                              // The open note as its editor holds it: what the chat's note.*
@@ -502,11 +540,14 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
       // Live 2026-11-29: a stream cut mid-turn (the backend restarting for a deploy)
       // ended with no `done` and left an empty reply, saying nothing.
       let finished = false;
+      clearTimeout(waking);
+      said(undefined);
       while (true) {
+        alive();
         const { done, value } = await reader.read();
         if (done) {
-          if (!finished && !opts.job) setError("The connection to the server was lost before "
-            + "the answer finished (it may have been restarting). Nothing more was done — ask again.");
+          if (!finished && !opts.job) failed("The connection to the server was lost before "
+            + "the answer finished (it may have been restarting). Nothing more was done.");
           break;
         }
         buf += decoder.decode(value, { stream: true });
@@ -531,9 +572,28 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
               slot: ev.slot as string, model: ev.model as string | undefined,
               scopeNoteId: opts.where?.noteId };
             setItems((prev) => [...prev.filter((p) => p.id !== assistantId), prompt]);
+          } else if (ev.type === "ping") {
+            continue;
+          } else if (ev.type === "status") {
+            said(ev.content as string);
+          } else if (ev.type === "model") {
+            // Another model took over: the reply says who answered.
+            patchItem(assistantId, (it) => it.kind === "assistant" && it.route ? { ...it, route: { ...it.route,
+              provider: ev.provider as string, model: ev.model as string } as RouteInfo } : it);
+          } else if (ev.type === "suggestions") {
+            const list = ev.items as Suggestion[];
+            patchItem(card ?? assistantId, (it) => it.kind === "assistant" || it.kind === "job"
+              ? { ...it, suggestions: list } : it);
+          } else if (ev.type === "continue_turn") {
+            carryOn = true;
+          } else if (ev.type === "text" && card) {
+            // A job that answered in words instead (its plan is already there).
+            setItems((prev) => prev.map((it): StreamItem => it.id !== card ? it
+              : it.kind === "assistant" ? { ...it, content: it.content + (ev.content as string) }
+              : { kind: "assistant", id: card, content: ev.content as string, query, scopeNoteId: opts.where?.noteId }));
           } else if (ev.type === "text") {
             patchItem(assistantId, (it) => it.kind === "assistant"
-              ? { ...it, content: it.content + (ev.content as string) } : it);
+              ? { ...it, status: undefined, content: it.content + (ev.content as string) } : it);
           } else if (ev.type === "retract") {
             // The engine took this part back: it claimed a change nothing made, or was
             // cut off (docs/WORKSHEET_CHAT_DIAGNOSIS.md). The model is answering again.
@@ -542,8 +602,9 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
               ? { ...it, content: it.content.slice(0, Math.max(0, it.content.length - n)) } : it);
           } else if (ev.type === "turn_actions") {
             patchItem(assistantId, (it) => it.kind === "assistant" ? { ...it,
-              actions: (ev.actions as { id: string; what: string }[] | undefined) ?? [],
-              unbackedClaim: ev.unbacked_claim === true } : it);
+              actions: [...(opts.carry ? it.actions ?? [] : []),
+                ...((ev.actions as { id: string; what: string }[] | undefined) ?? [])],
+              unbackedClaim: ev.unbacked_claim === true && !(opts.carry && it.noteOps?.length) } : it);
           } else if (ev.type === "context" && Array.isArray(ev.notes) && ev.notes.length) {
             // One link per note, at the block that matched first.
             const seen = new Set<string>();
@@ -559,22 +620,38 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
             // A part the chat added to the plan (worksheet.add_question): the note puts it in.
             window.dispatchEvent(new CustomEvent(UNIT_ADDED_EVENT, { detail: { ...ev, noteId: ev.note_id } }));
           } else if (ev.type === "unit_solve") {
-            // A worksheet part handed to the note: it writes it with the worksheet solver.
+            // A part handed to the note: its own writer writes it, and answers the ticket.
             const id = ev.id as string;
+            const noteId = ev.note_id as string;
+            const action = (ev.action as UnitRunDetail["action"]) ?? "write";
             patchItem(assistantId, (it) => it.kind === "assistant" ? { ...it, unitRuns: [...(it.unitRuns ?? []),
-              { id, summary: ev.summary as string, state: "writing" as const }] } : it);
-            window.dispatchEvent(new CustomEvent<UnitRunDetail>(UNIT_RUN_EVENT, { detail: {
-              id, noteId: ev.note_id as string, key: ev.key as string, note: (ev.note as string) ?? "" } }));
+              { id, noteId, key: ev.key as string, action, redo: ev.redo === true,
+                summary: ev.summary as string, state: "writing" as const }] } : it);
+            if (noteOpsFor(noteId)) {
+              window.dispatchEvent(new CustomEvent<UnitRunDetail>(UNIT_RUN_EVENT, { detail: {
+                id, noteId, key: ev.key as string, note: (ev.note as string) ?? "", action,
+                ack: ev.ack as string | undefined } }));
+            } else {
+              const error = "The note is not open here: open it in the workspace and ask again.";
+              window.dispatchEvent(new CustomEvent<UnitRunState>(UNIT_RUN_STATE, { detail: { id, state: "failed", error } }));
+              void sendAck(noteId, ev.ack as string | undefined, { ok: false, error });
+            }
           } else if (ev.type === "note_op") {
-            // A change to the open note: applied in its editor as a proposal.
+            // A change to the open note: applied in its editor, which answers the ticket.
             const op = ev as unknown as NoteOp;
-            const entry = { id: op.id, noteId: op.note_id, summary: op.summary, state: "applied" as const };
-            patchItem(assistantId, (it) => it.kind === "assistant"
-              ? { ...it, noteOps: [...(it.noteOps ?? []), entry] } : it);
+            if (op.action !== "read" && op.action !== "undo") {
+              const entry = { id: op.id, noteId: op.note_id, summary: op.summary, state: "applied" as const };
+              patchItem(assistantId, (it) => it.kind === "assistant"
+                ? { ...it, noteOps: [...(it.noteOps ?? []), entry] } : it);
+            }
             const h = noteOpsFor(op.note_id);
             if (h) void h.apply(op);
-            else patchItem(assistantId, (it) => it.kind === "assistant" ? { ...it, noteOps: (it.noteOps ?? [])
-              .map((o) => o.id === op.id ? { ...o, state: "failed" as const, error: "Open the note to apply it." } : o) } : it);
+            else {
+              const error = "The note is not open here: open it in the workspace and ask again.";
+              patchItem(assistantId, (it) => it.kind === "assistant" ? { ...it, noteOps: (it.noteOps ?? [])
+                .map((o) => o.id === op.id ? { ...o, state: "failed" as const, error } : o) } : it);
+              void sendAck(op.note_id, op.ack, { ok: false, error });
+            }
           } else if (ev.type === "source_insert") {
             // A source tool's block: the answer's [[src:…]] token stands for it.
             patchItem(assistantId, (it) => it.kind === "assistant"
@@ -604,7 +681,9 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
               kind: "skill", id: uid(), name: ev.name as string,
             }));
           } else if (ev.type === "tool_call") {
-            setItems((prev) => insertBefore(prev, assistantId, {
+            // Text and steps in the order they happened: what was said before this step
+            // stays above it.
+            setItems((prev) => insertBefore(saidSoFar(prev, assistantId), assistantId, {
               kind: "tool", id: ev.id as string, tool: ev.tool as string,
               args: ev.args as Record<string, unknown>,
             }));
@@ -629,28 +708,46 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
             finished = true;
             if (ev.thread_id) adoptThreadId(ev.thread_id as string);
           } else if (ev.type === "error") {
-            setError(ev.content as string);
+            failed(ev.content as string);
           }
         }
       }
     } catch (e) {
-      if (e instanceof DOMException && e.name === "AbortError") return;
-      const msg = e instanceof Error ? e.message : "Unknown error";
-      if (opts.job) patchJob(opts.job.cardId, (j) => ({ ...j, error: msg }));
-      else setError(msg);
+      carryOn = false;
+      if (silent) {
+        failed("The server stopped answering. What is already in the note stays; nothing more was done.");
+      } else if (e instanceof DOMException && e.name === "AbortError") {
+        patchItem(assistantId, (it) => it.kind === "assistant" && !it.failed ? { ...it, failed: "Stopped." } : it);
+        return;
+      } else {
+        const msg = e instanceof Error ? e.message : "Unknown error";
+        if (opts.job) patchJob(opts.job.cardId, (j) => ({ ...j, error: msg }));
+        else failed(msg === "Failed to fetch" ? "The server could not be reached." : msg);
+      }
     } finally {
+      clearTimeout(waking);
+      clearTimeout(watch);
+      opts.signal?.removeEventListener("abort", stop);
       if (pickedCard) {
         patchJob(pickedCard, (j) => (j.result || j.error ? j
           : { ...j, error: "The job stopped without a result." }));
       }
       if (!opts.job) {
-        patchItem(assistantId, (it) => it.kind === "assistant" ? { ...it, streaming: false } : it);
+        patchItem(assistantId, (it) => it.kind !== "assistant" ? it : { ...it, streaming: false, status: undefined,
+          // Never an empty reply with nothing said.
+          ...(!it.content.trim() && !it.failed && !it.unitRuns?.length && !carryOn
+            ? { failed: "No answer came back." } : {}) });
       } else {
         // A stream that ended with neither a result nor an error still has to
         // stop saying "Writing…".
         patchJob(opts.job.cardId, (j) => (j.result || j.error ? j
           : { ...j, error: "The job stopped without a result." }));
       }
+    }
+    if (carryOn && (opts.carry?.n ?? 0) < MAX_CONTINUES && !opts.signal?.aborted) {
+      await new Promise((r) => setTimeout(r, 60));       // what it did so far is in the list
+      await stream(query, { ...opts, step: undefined, retry: undefined, beforeId: undefined,
+        carry: { n: (opts.carry?.n ?? 0) + 1, assistantId } });
     }
   }
 
@@ -673,21 +770,31 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
 
   async function send(
     e?: React.FormEvent,
-    opts?: { query?: string; approvals?: string[] },
+    opts?: { query?: string; approvals?: string[]; step?: ChatStep },
   ) {
     e?.preventDefault();
     const query = (opts?.query ?? input).trim();
     // An approval replays the last question; the files went in the first time.
     const files = opts?.query ? [] : attachments;
-    if ((!query && !files.length) || loading) return;
+    if (!query && !files.length) return;
+    if (loading) {
+      // Typed while an answer is being written: sent when it ends.
+      if (query && !files.length) {
+        setQueued({ text: query, step: opts?.step });
+        if (!opts?.query) setInput("");
+      }
+      return;
+    }
     lastQueryRef.current = query;
+    // Going on keeps what the last answer changed.
+    const noteHere = activeScope?.noteId ?? pageNoteId;
+    if (noteHere) noteOpsFor(noteHere)?.keepAll();
     const cmd = parseCommand(query, /(^|\s)\//.test(query) ? await ensureJobs() : jobs);
 
     const shown = [query, files.length ? `📎 ${files.map(attachmentName).join(", ")}` : ""]
       .filter(Boolean).join("\n");
     setItems((prev) => [...prev, { kind: "user", id: uid(), content: shown }]);
-    setInput("");
-    setAttachments([]);
+    if (!opts?.query) { setInput(""); setAttachments([]); }
     setError(null);
     setLoading(true);
     const ctl = new AbortController();
@@ -741,7 +848,7 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
         await runJob(on, cmd.skill, cmd.focus, query);
         return;
       }
-      if (query) await stream(query, { where, approvals: opts?.approvals, signal: ctl.signal });
+      if (query) await stream(query, { where, approvals: opts?.approvals, step: opts?.step, signal: ctl.signal });
     } catch (e) {
       if (!(e instanceof DOMException && e.name === "AbortError")) {
         setError(e instanceof Error ? e.message : "Unknown error");
@@ -749,6 +856,48 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
     } finally {
       setLoading(false);
     }
+  }
+
+  useEffect(() => {
+    if (loading || !queued) return;
+    const q = queued;
+    setQueued(null);
+    void send(undefined, { query: q.text, step: q.step });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading, queued]);
+
+  function stopTurn() {
+    setQueued(null);
+    abortRef.current?.abort();
+  }
+
+  /** Ask a question that failed again: in place of the failed reply, the question stays. */
+  function retry(it: Extract<StreamItem, { kind: "assistant" }>) {
+    if (loading || !it.query) return;
+    const where = it.scopeNoteId ? (activeScope?.noteId === it.scopeNoteId ? activeScope
+      : { noteId: it.scopeNoteId, title: "" }) : null;
+    const query = it.query;
+    lastQueryRef.current = query;
+    setError(null);
+    setLoading(true);
+    const ctl = new AbortController();
+    abortRef.current = ctl;
+    // A failed reply that did nothing goes; one that changed the note stays, as a record.
+    if (!it.noteOps?.length && !it.unitRuns?.length && !it.content.trim()) {
+      setItems((prev) => prev.filter((p) => p.id !== it.id));
+    }
+    stream(query, { where, beforeId: it.id, retry: true, signal: ctl.signal }).finally(() => setLoading(false));
+  }
+
+  function tap(sug: Suggestion) {
+    if (sug.send) { void send(undefined, { query: sug.send, step: sug.do }); return; }
+    const text = sug.draft ?? sug.label;
+    setInput(text);
+    setCaret(text.length);
+    requestAnimationFrame(() => {
+      inputRef.current?.focus();
+      inputRef.current?.setSelectionRange(text.length, text.length);
+    });
   }
 
   // A job asked for from the editor's "/" menu runs as if typed — after any
@@ -814,15 +963,6 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items, pageNoteId]);
-
-  /** Solve all: each exercise is written into its heading as it lands, then
-   *  the Overview and the revision sheet (lib/units.ts). */
-  async function solveJob(cardId: string, job: PanelJob, mode: "all" | "next" = "all") {
-    // The note runs it and shows its progress (one run, one place): the card
-    // and the note's own Solve all would otherwise start two runs.
-    window.dispatchEvent(new CustomEvent(SOLVE_EVENT, { detail: { noteId: job.noteId, mode } }));
-    patchJob(cardId, (j) => ({ ...j, solving: { running: false, handedOff: true, step: mode === "next", total: 0, done: 0, errors: [], edited: [] } }));
-  }
 
   async function undoJob(cardId: string, job: PanelJob) {
     if (!job.applied) return;
@@ -929,6 +1069,10 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
       send();
     }
   }
+
+  // The next steps offered by the last thing in the conversation, while it is the last.
+  const lastItem = items[items.length - 1];
+  const next = (lastItem?.kind === "assistant" || lastItem?.kind === "job") && !queued ? lastItem.suggestions ?? [] : [];
 
   return (
     <div
@@ -1063,6 +1207,7 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
               void replay(it.query!, it.id, where,
                 { slot, override_of: it.route?.decision_id ?? undefined });
             }}
+            onRetry={retry}
             onCitation={workspace?.onCitation}
             colorIndex={workspace?.colorIndex}
             renderJob={(it) => (
@@ -1074,8 +1219,13 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
                 busy={loading}
                 onApply={(noteId) => void applyJob(it.id, it.job, noteId)}
                 onUndo={() => void undoJob(it.id, it.job)}
-                onRetry={() => void runJob({ noteId: it.job.noteId, title: it.job.noteTitle },
-                  it.job.skill, it.job.focus, `/${it.job.skill} ${it.job.focus}`.trim(), it.id)}
+                onRetry={() => {
+                  // "again" as the first word: a guide being written is planned anew.
+                  const focus = it.job.result?.guide && !/^again\b/i.test(it.job.focus)
+                    ? `again ${it.job.focus}`.trim() : it.job.focus;
+                  void runJob({ noteId: it.job.noteId, title: it.job.noteTitle },
+                    it.job.skill, focus, `/${it.job.skill} ${focus}`.trim(), it.id);
+                }}
                 onRetryDeep={() => {
                   // "deep" as the first word: this run only, chapter by chapter (E9).
                   const focus = `deep ${it.job.focus.replace(/^(deep|quick|chapters|single)\b\s*/i, "")}`.trim();
@@ -1084,8 +1234,6 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
                 }}
                 onDiscard={() => setItems((prev) => prev.filter((p) => p.id !== it.id))}
                 onOpen={(href) => router.push(href)}
-                onSolve={it.job.noteId === pageNoteId ? () => void solveJob(it.id, it.job) : undefined}
-                onStep={it.job.noteId === pageNoteId ? () => void solveJob(it.id, it.job, "next") : undefined}
               />
             )}
             renderAnswerActions={(it) => {
@@ -1100,13 +1248,26 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
                 <>
                   {it.unitRuns?.map((r) => (
                     <div key={r.id} className="mt-1.5 text-[11.5px]" data-testid="unit-run">
-                      <span className={r.state === "failed" ? "text-red-500" : r.state === "done" ? "text-emerald-600" : "text-ink"}>
+                      <span className={r.state === "failed" ? "text-red-600" : r.state === "done" ? "text-emerald-700 dark:text-emerald-400" : "text-ink"}>
                         {r.state === "writing" ? "⏳ " : r.state === "done" ? "✓ " : "✕ "}{r.summary}
                       </span>
                       <span className="ml-1.5 text-gray-500">
-                        {r.state === "writing" ? "— writing it in the note…" : r.state === "done"
-                          ? "— in the note, with its checks (its mark: Keep / Back to old)" : r.error}
+                        {r.state === "writing" ? (r.progress ? `— ${r.progress}` : r.action === "check" ? "— checking…" : "— writing it in the note…")
+                          : r.state === "failed" ? `— not done: ${r.error}` : r.said ? `— ${r.said}` : ""}
                       </span>
+                      {r.state === "done" && r.action === "write" && r.redo && !loading && (
+                        <button type="button" className="ml-1.5 text-accent-600 hover:underline"
+                          onClick={() => {
+                            const back = `back-${r.id}`;
+                            patchItem(it.id, (x) => x.kind === "assistant" ? { ...x, unitRuns: [...(x.unitRuns ?? []),
+                              { ...r, id: back, action: "restore", redo: false, state: "writing" as const,
+                                summary: "Earlier version put back", said: undefined }] } : x);
+                            window.dispatchEvent(new CustomEvent<UnitRunDetail>(UNIT_RUN_EVENT, { detail: {
+                              id: back, noteId: r.noteId, key: r.key, note: "", action: "restore" } }));
+                          }}>
+                          Undo
+                        </button>
+                      )}
                     </div>
                   ))}
                   {it.noteOps?.length ? <NoteOpsReview ops={it.noteOps} /> : null}
@@ -1135,6 +1296,17 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
             }}
           />
         )}
+        {!loading && next.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 px-4 pb-4 pl-[46px]" data-testid="suggestions">
+            {next.map((sug) => (
+              <button key={sug.label} type="button" onClick={() => tap(sug)}
+                className="inline-flex h-7 items-center rounded-full border border-line-strong px-3 text-[12.5px] text-ink-secondary
+                  transition-colors duration-fast hover:border-accent-500/50 hover:bg-accent-500/5 hover:text-accent">
+                {sug.label}
+              </button>
+            ))}
+          </div>
+        )}
         {error && (
           <div className="px-4 mb-4">
             <div className="text-xs text-red-500 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 rounded-lg px-3 py-2">{error}</div>
@@ -1144,6 +1316,14 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
 
       {/* Input */}
       <div className={`pb-3 pt-1 shrink-0 relative ${wide ? COLUMN : "px-3"}`}>
+        {queued && (
+          <p className="mb-1.5 flex items-center gap-1.5 text-[12px] text-ink-tertiary" data-testid="queued">
+            <Clock size={12} className="shrink-0" />
+            <span className="min-w-0 truncate">Next: {queued.text}</span>
+            <button type="button" aria-label="Don't send it" onClick={() => setQueued(null)}
+              className="rounded p-0.5 hover:bg-surface-hover"><X size={12} /></button>
+          </p>
+        )}
         {suggestions.length > 0 && (
           <div role="listbox" aria-label="Skills"
             className="absolute bottom-full left-3 right-3 mb-1 z-20 rounded-menu bg-menu-bg shadow-menu overflow-hidden p-1">
@@ -1286,7 +1466,6 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
               ? "Ask about them, or / for a skill…"
               : workspace ? "Ask, or / for a skill…"
               : "Ask anything about your notes…"}
-            disabled={loading}
             aria-label="Message the AI"
             /* the placeholder stays one line in a narrow panel instead of wrapping */
             className="flex-1 min-w-0 resize-none self-center bg-transparent py-1 text-[14px] leading-5 text-ink border-none outline-none disabled:opacity-50 placeholder:text-ink-placeholder placeholder:truncate"
@@ -1375,21 +1554,31 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
             </div>
           )}
 
-          <button
-            type="submit"
-            disabled={loading || (!input.trim() && !attachments.length)}
-            aria-label="Send"
-            title="Send (Enter)"
-            className={`shrink-0 size-7 rounded-lg flex items-center justify-center transition-colors duration-fast ${
-              (input.trim() || attachments.length) && !loading
-                ? "bg-accent text-ink-on-accent hover:bg-accent-hover"
-                : "bg-surface-hover text-ink-disabled cursor-not-allowed"
-            }`}
-          >
-            {loading
-              ? <span className="w-3.5 h-3.5 border-2 border-gray-400 border-t-transparent rounded-full animate-spin" />
-              : <Send size={14} strokeWidth={2.5} />}
-          </button>
+          {loading && !input.trim() ? (
+            <button
+              type="button"
+              onClick={stopTurn}
+              aria-label="Stop"
+              title="Stop"
+              className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-surface-active text-ink hover:bg-surface-hover"
+            >
+              <Square size={11} fill="currentColor" />
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={!input.trim() && !attachments.length}
+              aria-label="Send"
+              title={loading ? "Send when this answer ends (Enter)" : "Send (Enter)"}
+              className={`shrink-0 size-7 rounded-lg flex items-center justify-center transition-colors duration-fast ${
+                input.trim() || attachments.length
+                  ? "bg-accent text-ink-on-accent hover:bg-accent-hover"
+                  : "bg-surface-hover text-ink-disabled cursor-not-allowed"
+              }`}
+            >
+              <Send size={14} strokeWidth={2.5} />
+            </button>
+          )}
         </form>
       </div>
     </div>
@@ -1400,4 +1589,51 @@ function insertBefore(prev: StreamItem[], pivotId: string, item: StreamItem): St
   const idx = prev.findIndex((p) => p.kind === "assistant" && p.id === pivotId);
   if (idx < 0) return [...prev, item];
   return [...prev.slice(0, idx), item, ...prev.slice(idx)];
+}
+
+/** What the reply said before this step, kept as its own line above it. */
+function saidSoFar(prev: StreamItem[], assistantId: string): StreamItem[] {
+  const idx = prev.findIndex((p) => p.kind === "assistant" && p.id === assistantId);
+  const it = prev[idx];
+  if (idx < 0 || it.kind !== "assistant" || !it.content.trim()) return prev;
+  return [...prev.slice(0, idx), { kind: "said", id: uid(), content: it.content.trim() },
+    { ...it, content: "" }, ...prev.slice(idx + 1)];
+}
+
+/** A stored message, as it looked: what was said and done in order, then the answer. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function storedItems(m: any, i: number): StreamItem[] {
+  if (m.role === "user") return [{ kind: "user", id: `h-${i}`, content: m.content }];
+  const steps: { t?: string; tool?: string; summary?: string; denied?: string }[] = Array.isArray(m.steps) ? m.steps : [];
+  const lastStep = steps.map((x) => !!x.tool).lastIndexOf(true);
+  const before = steps.slice(0, lastStep + 1).map((x, k): StreamItem => x.tool
+    ? { kind: "tool", id: `h-${i}-${k}`, tool: x.tool, args: {}, summary: x.summary, denied: x.denied }
+    : { kind: "said", id: `h-${i}-${k}`, content: x.t ?? "" });
+  const answer = lastStep >= 0 ? steps.slice(lastStep + 1).map((x) => x.t ?? "").join("\n\n").trim() : "";
+  const lost = /^\(No answer: ([\s\S]*)\)$/.exec(m.content ?? "");
+  return [...before, {
+    kind: "assistant", id: `h-${i}`, content: lost ? "" : answer || (m.final ?? m.content),
+    ...(lost ? { failed: lost[1] } : {}),
+    route: m.route as RouteInfo | undefined, private: m.private === true,
+    ...(Array.isArray(m.actions) ? { actions: m.actions } : {}),
+  }];
+}
+
+/** One item, as the agent reads it. Only a reply's last words: what it said between its
+ *  steps, replayed as plain text, taught the model to narrate steps it never took. */
+function historyOf(i: StreamItem): (HistoryMessage & { receipt?: string })[] {
+  if (i.kind === "user") return [{ role: "user", content: i.content }];
+  if (i.kind === "job") {
+    const r = i.job.result;
+    const what = i.job.error ? `The ${i.job.title} job failed: ${i.job.error}`
+      : !r ? `The ${i.job.title} job is still running.`
+      : r.guide ? `The ${i.job.title} job planned ${r.found?.chapters ?? "its"} chapters${i.job.applied
+        ? "; they are in the note, not written yet." : "; they were not put in the note."}`
+      : `The ${i.job.title} job finished${i.job.applied ? " and its result is in the note." : "; its result was not put in the note."}`;
+    return [{ role: "assistant", content: what }];
+  }
+  if (i.kind !== "assistant") return [];
+  const content = i.content.trim() || (i.failed ? `(No answer: ${i.failed})` : i.actions?.length ? "(done)" : "");
+  return content ? [{ role: "assistant", content, receipt: turnReceipt(i),
+    ...(i.private ? { private: true } : {}) }] : [];
 }

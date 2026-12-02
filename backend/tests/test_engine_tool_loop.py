@@ -42,9 +42,11 @@ class _Scripted:
         self.rounds = list(rounds)
         self.requests: list[list[dict]] = []
 
-    async def __call__(self, provider, messages, tools=None, max_tokens=2048):
+    async def __call__(self, provider, messages, tools=None, max_tokens=2048, **kw):
         # copy: the engine keeps mutating the same list between rounds
         self.requests.append([dict(m) for m in messages])
+        self.tools = getattr(self, "tools", []) + [[t["name"] for t in tools or []]]
+        self.forced = getattr(self, "forced", []) + [bool(kw.get("force_tool"))]
         events = self.rounds.pop(0) if self.rounds else say("done")
         for ev in events:
             if ev["type"] == "_usage":
@@ -160,29 +162,152 @@ async def test_a_large_tool_result_is_capped_with_an_instruction():
 async def test_the_loop_stops_after_the_round_budget_instead_of_running_forever():
     """A model that keeps calling tools must hit a ceiling, and the ceiling
     must be visible rather than a silent truncation."""
-    client = _Scripted([call(f"c{i}", "brain.search_brain", {"query": "x"})
-                        for i in range(MAX_TOOL_ROUNDS + 3)])
+    client = _Scripted([call(f"c{i}", "brain.search_brain", {"query": f"x{i}"})
+                        for i in range(MAX_TOOL_ROUNDS)] + [say("Found 24 things; the rest is left.")])
     with patch.object(engine, "execute_brain_tool", return_value={"matches": []}):
         events = await _collect(client, messages=[])
 
-    assert len(client.requests) == MAX_TOOL_ROUNDS
-    assert events[-1]["type"] == "error"
-    assert "rounds" in events[-1]["content"]
+    # One last round, with no tools to call, to say what was done and what is left.
+    assert len(client.requests) == MAX_TOOL_ROUNDS + 1
+    assert client.tools[-1] == []
+    assert events[-1] == {"type": "text", "content": "Found 24 things; the rest is left."}
 
 
 @pytest.mark.asyncio
 async def test_the_call_budget_ends_the_work_but_still_answers_every_call():
-    client = _Scripted([call(f"c{i}", "brain.search_brain", {"query": f"x{i}"})
-                        for i in range(MAX_TOOL_ROUNDS)])
+    client = _Scripted([call(f"c{i}", "brain.search_brain", {"query": f"x{i}"}) for i in range(3)]
+                       + [say("Two searches done; one left.")])
     with patch.object(engine, "execute_brain_tool", return_value={"matches": []}), \
          patch.object(engine, "MAX_TOOL_CALLS_PER_TURN", 2):
         events = await _collect(client, messages=[])
 
-    assert any(e["type"] == "error" and "budget" in e["content"] for e in events)
+    assert events[-1]["content"] == "Two searches done; one left."
+    assert client.tools[-1] == []
     for request in client.requests[1:]:
         calls = [m for m in request if m["role"] == "assistant" and m.get("tool_calls")]
         replies = [m for m in request if m["role"] == "tool"]
         assert len(replies) == sum(len(c["tool_calls"]) for c in calls)
+
+
+@pytest.mark.asyncio
+async def test_work_cut_by_the_clock_is_carried_on_by_the_page():
+    record = engine.TurnRecord()
+    client = _Scripted([call("c1", "brain.search_brain", {"query": "x"}), say("never asked")])
+    with patch.object(engine, "execute_brain_tool", return_value={"matches": []}), \
+         patch.object(engine, "TURN_SECONDS", -1):
+        await _collect(client, messages=[], record=record, can_continue=True)
+    assert record.unfinished and len(client.requests) == 1
+    # A request that has carried on enough times says what is left instead.
+    record = engine.TurnRecord()
+    client = _Scripted([call("c1", "brain.search_brain", {"query": "x"}), say("One search done.")])
+    with patch.object(engine, "execute_brain_tool", return_value={"matches": []}), \
+         patch.object(engine, "TURN_SECONDS", -1):
+        events = await _collect(client, messages=[], record=record)
+    assert not record.unfinished and events[-1]["content"] == "One search done."
+
+
+class _Flaky(_Scripted):
+    """Raises the given errors first, one per request, then plays the script."""
+
+    def __init__(self, errors, rounds):
+        super().__init__(rounds)
+        self.errors = list(errors)
+        self.served: list[str] = []
+
+    async def __call__(self, provider, messages, tools=None, max_tokens=2048, **kw):
+        self.served.append(provider.model)
+        if self.errors:
+            e = self.errors.pop(0)
+            if isinstance(e, tuple):                    # cut after some words
+                yield {"type": "text", "content": e[0]}
+                raise e[1]
+            raise e
+        async for ev in super().__call__(provider, messages, tools, max_tokens, **kw):
+            yield ev
+
+
+@pytest.fixture
+def no_waiting(monkeypatch):
+    monkeypatch.setattr(engine, "RETRY_DELAYS", (0, 0, 0))
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_connection_is_tried_again_in_view(no_waiting):
+    """Live 2026-12-02: 2 of 4 messages ended in 45 s of silence and an empty error."""
+    import httpx
+    client = _Flaky([httpx.ConnectTimeout(""), httpx.ConnectTimeout("")], [say("Here it is.")])
+    events = await _collect(client, messages=[])
+    kinds = [e["type"] for e in events]
+    assert kinds == ["status", "status", "text"]
+    assert "timed out" in events[0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_a_model_that_never_answers_gives_way_to_the_next(no_waiting):
+    import httpx
+    other = Provider(provider="openai", api_key="k", chat_model="other", capabilities={"text"})
+    client = _Flaky([httpx.ConnectTimeout("")] * 2, [
+        call("c1", "brain.search_brain", {"query": "x"}), say("Answered.")])
+    with patch.object(engine, "execute_brain_tool", return_value={"matches": []}):
+        events = await _collect(client, messages=[], fallbacks=[other])
+    assert client.served == ["claude-haiku-4-5", "claude-haiku-4-5", "other", "other"]   # and it stays
+    assert any(e["type"] == "model" and e["model"] == "other" for e in events)
+    assert events[-1]["content"] == "Answered."
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_cannot_run_says_why(no_waiting):
+    import httpx
+    record = engine.TurnRecord()
+    events = await _collect(_Flaky([httpx.ConnectTimeout("")] * 9, []), messages=[], record=record)
+    assert events[-1]["type"] == "error" and "timed out" in events[-1]["content"]
+    assert record.failed
+
+
+@pytest.mark.asyncio
+async def test_an_answer_cut_half_way_is_taken_back_and_written_again(no_waiting):
+    import httpx
+    client = _Flaky([("The gain is", httpx.RemoteProtocolError("peer closed"))], [say("The gain is 2.")])
+    events = await _collect(client, messages=[])
+    assert [e["type"] for e in events] == ["text", "retract", "status", "text"]
+    assert events[1]["chars"] == len("The gain is")
+
+
+@pytest.mark.asyncio
+async def test_an_empty_reply_is_asked_for_and_never_left():
+    """Live 2026-12-02: five messages of one session had no reply under them at all."""
+    client = _Scripted([[], say("The sampling period is 0.1 s.")])
+    events = await _collect(client, messages=[{"role": "user", "content": "what is Ts?"}])
+    assert events[-1]["content"] == "The sampling period is 0.1 s."
+    assert "no reply" in client.requests[1][-1]["content"]
+    record = engine.TurnRecord()
+    events = await _collect(_Scripted([[], [], []]), messages=[], record=record)
+    assert events[-1]["type"] == "error" and record.failed
+
+
+@pytest.mark.asyncio
+async def test_a_claim_with_no_call_must_call_next():
+    client = _Scripted([say("Done! I've added the table."),
+                        call("c1", "turn.answer_only", {"why": "no note is open"}),
+                        say("I did not add the table: no note is open.")])
+    with patch.object(engine, "stream_agent", client):
+        events = [e async for e in _stream_loop(
+            _provider(), messages_payload=[{"role": "user", "content": "add a table"}],
+            tool_schemas=[{"name": "note.insert"}], tier=Tier.INTERNAL_API, user_id="u1",
+            tool_calls_made=0)]
+    assert client.forced == [False, True, False]
+    assert "turn.answer_only" in client.tools[1] and "turn.answer_only" not in client.tools[0]
+    # The way out is not a step the student sees.
+    assert not [e for e in events if e["type"] == "tool_call"]
+    assert events[-1]["content"].startswith("I did not add")
+
+
+def test_an_announced_step_is_told_from_an_offer():
+    assert engine.announces_step("The figure is in. Now I'll make the sentence a red quote.")
+    assert engine.announces_step("Let me check the source pages for the third style.")
+    assert not engine.announces_step("If you like, I'll add a table too.")
+    assert not engine.announces_step("Chapter 1 is in the note. Say the word and I'll write the next.")
+    assert not engine.announces_step("Shall I add it?")
 
 
 @pytest.mark.asyncio

@@ -187,6 +187,8 @@ export interface BlockEditorHandle {
   replaceSectionWithHtml: (headingId: string, html: string) => Promise<AnyBlock[]>;
   /** The editor's HTML of a block and its children. */
   blockHtml: (blockId: string) => Promise<string>;
+  /** The editor's HTML of these blocks (with their children). */
+  blocksHtml: (blocks: AnyBlock[]) => Promise<string>;
   /** A heading's section: it and the top-level blocks under it, up to the next
    *  heading of its level or higher (a study guide's chapter or section). */
   sectionBlocks: (headingId: string) => AnyBlock[];
@@ -666,6 +668,9 @@ export const BlockEditor = forwardRef<BlockEditorHandle, BlockEditorProps>(
       async blockHtml(blockId: string) {
         const b = editor.getBlock(blockId);
         return b ? await editor.blocksToHTMLLossy([b]) : "";
+      },
+      async blocksHtml(blocks: AnyBlock[]) {
+        return blocks.length ? await editor.blocksToHTMLLossy(blocks) : "";
       },
       sectionBlocks(headingId: string) {
         const doc = editor.document as AnyBlock[];

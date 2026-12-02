@@ -318,7 +318,7 @@ export const unitsApi = {
       })),
   /** A part's skeleton and its place: to put back a part whose heading left the note. */
   skeleton: async (noteId: string, key: string) =>
-    json<UnitAdded>(await fetch(`${base(noteId)}/${encodeURIComponent(key)}/skeleton`)),
+    json<UnitAdded | ChapterSkeleton>(await fetch(`${base(noteId)}/${encodeURIComponent(key)}/skeleton`)),
   /** Add as a question: a passage of the sheet the plan missed → a new planned part. */
   addQuestion: async (noteId: string, passage: string, page?: number) =>
     json<UnitAdded>(await fetch(`${base(noteId)}/question`, {
@@ -360,28 +360,37 @@ export type SolveEvent =
  *  the revision sheet (a new exercise). */
 export interface UnitAdded { key: string; title: string; parent_key: string; html: string;
                              after?: string; before?: string }
+/** A guide chapter's heading, to put back where it belongs: the chapters before it
+ *  (nearest first), the ones after it. */
+export interface ChapterSkeleton { key: string; title: string; html: string; guide: true;
+                                   after: string[]; before: string[] }
 /** Put a part added by "Add as a question" or the chat into the note: detail
  *  {noteId, ...UnitAdded}. ADD_QUESTION_EVENT asks the note to add one from a passage. */
 export const UNIT_ADDED_EVENT = "note-unit-added";
 export const ADD_QUESTION_EVENT = "note-add-question";
 export interface AddQuestionDetail { noteId: string; text: string; page?: number }
 
-/** The chat hands one part to the note's solver (worksheet.solve):
- *  detail {id, noteId, key, note}; the note answers with UNIT_RUN_STATE. */
+/** The chat hands a part to the note's own writer (guide.write, worksheet.solve…):
+ *  detail {id, noteId, key, note, action, ack}; the note answers with UNIT_RUN_STATE,
+ *  and with the ticket so the AI hears how it went. */
 export const UNIT_RUN_EVENT = "note-unit-run";
 export const UNIT_RUN_STATE = "note-unit-run-state";
-export interface UnitRunDetail { id: string; noteId: string; key: string; note: string }
-export interface UnitRunState { id: string; state: "writing" | "done" | "failed"; error?: string }
-
-/** Ask the note to Solve all (the AI panel's card sends it): detail {noteId}. */
-export const SOLVE_EVENT = "note-units-solve";
+export interface UnitRunDetail {
+  id: string; noteId: string; key: string; note: string; ack?: string;
+  /** "write" one part (the default), "all" that is left, "check" answers, the revision
+   *  "sheet", or "restore" the version before the last rewrite. */
+  action?: "write" | "all" | "check" | "sheet" | "restore";
+}
+export interface UnitRunState {
+  id: string; state: "writing" | "done" | "failed"; error?: string;
+  /** "2 of 4", while all parts are being written */
+  progress?: string;
+  /** What to say when it is done ("3 agree, 1 to look at"). */
+  said?: string;
+}
 
 export interface SolveProgress {
   running: boolean;
-  /** The card handed the run to the note, which shows the progress. */
-  handedOff?: boolean;
-  /** a guide handed off part by part: one chapter, then Validate in the note */
-  step?: boolean;
   total: number;
   done: number;
   finishing?: boolean;

@@ -101,7 +101,7 @@ async def test_a_broken_op_is_returned_to_the_model_not_sent():
     events = await _collect(stream, workspace_note="note-1", note_turn=TURN)
     assert not [e for e in events if e["type"] == "note_op"]
     reply = next(m for m in stream.requests[1] if m.get("role") == "tool")
-    assert "Not done" in reply["content"] and "note.insert_live" in reply["content"]
+    assert "NOT DONE" in reply["content"] and "note.insert_live" in reply["content"]
 
 
 @pytest.mark.asyncio
@@ -211,7 +211,8 @@ async def test_solving_an_exercise_is_handed_to_the_note():
     events = await _collect(stream, workspace_note="note-1", note_turn=TURN, worksheet_turn=WS)
     run = next(e for e in events if e["type"] == "unit_solve")
     assert run == {"type": "unit_solve", "id": "c1", "note_id": "note-1", "key": "2", "note": "",
-                   "redo": False, "summary": "Write Exercise 02 · First-order with delay in the note"}
+                   "redo": False, "action": "write",
+                   "summary": "Write Exercise 02 · First-order with delay in the note"}
     _, op = note_tools.solve_op({"part": "1", "note": "use the course's notation"}, WS)
     assert op["redo"] is True and op["note"] == "use the course's notation"
 

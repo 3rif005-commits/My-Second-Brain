@@ -19,8 +19,8 @@ export function turnReceipt(i: ReceiptSource): string {
   if (!i.actions.length) return "[App note, not the student: your previous reply changed nothing.]";
   const state = (id: string) => {
     const s = i.noteOps?.find((o) => o.id === id)?.state ?? i.unitRuns?.find((r) => r.id === id)?.state;
-    return s === "undone" ? " — undone by the student" : s === "failed" ? " — failed"
-      : s === "kept" ? " — kept" : "";
+    return s === "undone" ? " — undone since" : s === "failed" ? " — failed"
+      : s === "writing" ? " — still being written" : s === "done" ? " — in the note now" : "";
   };
   return "[App note, not the student: your previous reply did: "
     + i.actions.map((a) => a.what + state(a.id)).join("; ") + ".]";

@@ -6,15 +6,16 @@
 // A mark sits at the right end of a unit's heading — not saved in the note —
 // and says where that part stands: ○ not written · ● written, not checked ·
 // ✓ checked by you · ! something to look at · ↻ a new version waiting for
-// Keep or Back. An exercise's mark is the worst of its answers, so a closed
-// toggle still shows what is inside. Click it for: the question in the sheet,
-// Mark checked, Check with AI, Redo, Redo with a note.
+// you. An exercise's mark is the worst of its answers, so a closed toggle still
+// shows what is inside. Click it for: the question in the sheet, what the checks
+// found, Mark checked — and steps that are messages in the chat (lib/askChat.ts).
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronRight, ExternalLink, Loader2, RefreshCw, RotateCcw, ShieldCheck, Sparkles, Undo2 } from "lucide-react";
+import { Check, ChevronRight, ExternalLink, Loader2, MessageSquare, RefreshCw, ShieldCheck, Undo2 } from "lucide-react";
 import {
   GUIDE, answersUnder, checkSummary, chapterNo, guideMissing, guideStep, childrenOf, markOf, progress, ruleBoxes,
   type CheckResult, type MarkKind, type SolveProgress, type Unit,
 } from "@/lib/units";
+import { askChat, type ChatStep } from "@/lib/askChat";
 import katex from "katex";
 import type { NoteUnits } from "./useNoteUnits";
 
@@ -39,165 +40,74 @@ const GLYPH: Record<MarkKind, { text: string; cls: string; label: string }> = {
   written: { text: "●", cls: "text-blue-500", label: "Written — not checked yet" },
   checked: { text: "✓", cls: "text-emerald-600", label: "Checked by you" },
   flagged: { text: "!", cls: "text-amber-600 font-bold", label: "Something to look at" },
-  pending: { text: "↻", cls: "text-accent-600", label: "New version — keep it or go back" },
+  pending: { text: "↻", cls: "text-accent-600", label: "New version" },
 };
-
-const PRESETS = ["More steps", "Shorter", "Use the course's notation"];
-const GUIDE_PRESETS = ["More examples", "Shorter", "Put the page's table in"];
 
 const btn = "inline-flex items-center gap-1 h-7 px-2.5 rounded-md text-[12px] hover:bg-surface-hover disabled:opacity-50";
 
-const stepBtn = "inline-flex h-6 items-center gap-1 rounded-md bg-accent-600 px-2 text-white hover:bg-accent-500 disabled:opacity-60";
-const quietBtn = "inline-flex h-6 items-center gap-1 rounded-md px-2 ring-1 ring-border hover:bg-surface-hover disabled:opacity-60";
-
-/** A study guide, part by part: one chapter is written, the student reads and
- *  edits it, Validate marks it checked and writes the next, which builds on it.
- *  "Write the rest" writes every chapter left at once. */
-export function GuideStepLine({ units, busy, onWriteNext, onValidate, onSolve, onNext }: {
-  units: Unit[]; busy: Set<string>;
-  onWriteNext: () => Promise<unknown>; onValidate: (key: string) => Promise<void>;
-  onSolve?: () => void; onNext: (u: Unit) => void;
-}) {
-  const st = guideStep(units, busy);
-  const [error, setError] = useState<string | null>(null);
-  const [going, setGoing] = useState(false);
-  const total = st.chapters.length;
-  if (!total) return null;
-  const run = async (fn: () => Promise<unknown>) => {
-    setError(null); setGoing(true);
-    try { await fn(); } catch (e) { setError(e instanceof Error ? e.message : "That didn't work — try again."); }
-    finally { setGoing(false); }
-  };
-  const nextNo = chapterNo(st, st.next);
-  const write = () => run(onWriteNext);
-  const validateAndGo = (key: string) => run(async () => { await onValidate(key); if (st.next) await onWriteNext(); });
-  let line: React.ReactNode;
-  if (st.writing) {
-    line = <span><Loader2 size={12} className="mr-1 inline animate-spin" />
-      Writing chapter {chapterNo(st, st.writing)} of {total}…</span>;
-  } else if (st.current) {
-    const no = chapterNo(st, st.current);
-    const pending = units.some((u) => (u.key === st.current!.key || u.parent_key === st.current!.key) && u.pending);
-    line = <>
-      <span>Chapter {no} of {total}: read it, edit what you want, then</span>
-      <button type="button" disabled={going || pending} onClick={() => validateAndGo(st.current!.key)}
-        title={pending ? "Keep or go back to old on the part you redid first" : undefined}
-        className={stepBtn} data-testid="guide-validate">
-        <Check size={11} /> {st.next ? `Validate, write chapter ${nextNo}` : "Validate — last chapter"}
-      </button>
-      <button type="button" className="inline-flex items-center gap-0.5 text-ink hover:underline"
-        onClick={() => onNext(st.current!)}>Go to it <ChevronRight size={12} /></button>
-    </>;
-  } else if (st.next) {
-    line = <>
-      <span>{st.written ? `${st.validated} of ${total} chapters validated` : `${total} chapters planned — one at a time:`}</span>
-      <button type="button" disabled={going} onClick={write} className={stepBtn} data-testid="guide-write-next">
-        <Sparkles size={11} /> Write chapter {nextNo}
-      </button>
-    </>;
-  } else {
-    line = <span><Check size={12} className="mr-1 inline text-emerald-600" />All {total} chapters validated</span>;
-  }
-  // While a chapter waits to be read (or is being written) the line stays in view:
-  // Validate is clicked after reading to the end of a long chapter (live 2026-12-01:
-  // it sat 1,300 px above the reader).
-  const stick = !!(st.current || st.writing);
-  return (
-    <div data-testid="unit-progress" className={`mb-2 flex flex-wrap items-center gap-2 text-[12px] text-ink-secondary ${
-      stick ? "sticky top-0 z-20 -mx-6 border-b border-border/60 bg-surface px-6 py-1.5" : ""}`}>
-      {line}
-      {st.next && !st.writing && onSolve && (
-        <button type="button" disabled={going} onClick={onSolve} className={quietBtn}
-          title="Write every chapter left at once, without stopping to read each one">
-          {st.written ? "Write the rest" : "Write all"}
-        </button>
-      )}
-      {error && <span className="w-full text-amber-700 dark:text-amber-300">{error}</span>}
-    </div>
-  );
-}
-
-export function UnitProgressLine({ units, guide = false, onNext, onSolve, solving, onCheckAll, checkingAll, checkNote,
-  sheetMissing, onWriteSheet, writingSheet, step }: {
-  units: Unit[]; onNext: (u: Unit) => void;
-  /** A guide, part by part (GuideStepLine). */
-  step?: { busy: Set<string>; onWriteNext: () => Promise<unknown>; onValidate: (key: string) => Promise<void> };
-  /** A study guide's plan (chapters, then sections): "Write all", no AI check. */
+/** Where the note's plan stands, in words. Nothing is run from here: every step is a
+ *  message in the chat, so the AI knows it happened and how it went (2026-12-02: buttons
+ *  here failed in silence, and the chat thought the chapter was written). */
+export function UnitProgressLine({ units, guide = false, busy, solving, note, sheetMissing, onGo }: {
+  units: Unit[];
+  /** A study guide's plan (chapters, then sections). */
   guide?: boolean;
-  /** Solve all from the note itself: the AI panel's card is gone after a reload. */
-  onSolve?: () => void;
+  busy: Set<string>;
   solving?: SolveProgress;
-  /** Check every written answer with AI, in one call. */
-  onCheckAll?: () => void;
-  checkingAll?: boolean;
-  /** What the last Check all found, or why it failed. */
-  checkNote?: string | null;
+  /** What the last step said, or why it failed. */
+  note?: string | null;
   /** Every answer is written but the revision sheet is not in the note. */
   sheetMissing?: boolean;
-  onWriteSheet?: () => void;
-  writingSheet?: boolean;
+  onGo: (u: Unit) => void;
 }) {
   const p = progress(units);
-  if (guide && step && !solving?.running) {
-    return <GuideStepLine units={units} busy={step.busy} onWriteNext={step.onWriteNext}
-      onValidate={step.onValidate} onSolve={onSolve} onNext={onNext} />;
+  const st = guideStep(units, busy);
+  if (guide ? !st.chapters.length : !p.total) return null;
+  let text: string;
+  let spin = false;
+  if (guide && st.writing) {
+    spin = true;
+    text = `Writing chapter ${chapterNo(st, st.writing)} of ${st.chapters.length}…`;
+  } else if (solving?.running) {
+    spin = true;
+    text = solving.finishing ? "Writing the revision sheet…" : `Solving… ${solving.done} of ${solving.total || "…"} exercises`;
+  } else if (!guide && busy.size) {
+    spin = true;
+    text = "Writing…";
+  } else if (guide) {
+    text = st.written < st.chapters.length
+      ? `${st.written} of ${st.chapters.length} chapters written` : `All ${st.chapters.length} chapters written`;
+  } else {
+    text = [p.written < p.total ? `${p.written} of ${p.total} written` : `All ${p.total} answers written`,
+      p.checked ? `${p.checked} checked` : null].filter(Boolean).join(" · ");
   }
-  if (!p.total) return null;
-  if (solving?.running) {
-    return (
-      <div className="mb-2 text-[12px] text-ink-secondary" data-testid="unit-progress">
-        <Loader2 size={12} className="mr-1 inline animate-spin" />
-        {guide ? `Writing… ${solving.done} of ${solving.total || "…"} chapters`
-          : solving.finishing ? "Writing the revision sheet…" : `Solving… ${solving.done} of ${solving.total || "…"} exercises`}
-      </div>
-    );
-  }
-  // A guide counts chapters written: its sections only exist once their chapter is.
-  const chapters = units.filter((u) => u.parent_key === "");
-  const chaptersWritten = chapters.filter((u) => u.state !== "planned").length;
-  const unwritten = guide ? chaptersWritten < chapters.length : p.written < p.total;
-  const parts = (guide
-    ? [unwritten ? `${chaptersWritten} of ${chapters.length} chapters written` : null,
-      chaptersWritten ? `${p.checked} of ${p.total} sections checked` : null]
-    : [p.written < p.total ? `${p.written} of ${p.total} written` : null, `${p.checked} of ${p.total} checked`])
-    .concat(p.toLook ? [`${p.toLook} to look at`] : []).filter(Boolean);
+  const problems = solving && !solving.running
+    ? [...solving.edited.map((e) => `${e}: kept your edits`), ...solving.errors] : [];
+  const next: { label: string; text: string; step: ChatStep } | null = spin ? null
+    : guide ? (st.next ? { label: `Write chapter ${chapterNo(st, st.next)}`, text: `Write chapter ${chapterNo(st, st.next)}.`,
+      step: { tool: "guide.write", args: { part: st.next.key } } } : null)
+    : p.written < p.total ? { label: "Solve what is left", text: "Solve all the exercises that are left.",
+      step: { tool: "worksheet.solve", args: { part: "all" } } }
+    : sheetMissing ? { label: "Write the revision sheet", text: "Write the revision sheet.",
+      step: { tool: "worksheet.solve", args: { part: "revision sheet" } } }
+    : null;
   return (
-    <div className="mb-2 flex flex-wrap items-center gap-2 text-[12px] text-ink-secondary" data-testid="unit-progress">
-      <span>{parts.join(" · ")}</span>
-      {unwritten && onSolve && (
-        <button type="button" onClick={onSolve}
-          className="inline-flex h-6 items-center gap-1 rounded-md bg-accent-600 px-2 text-white hover:bg-accent-500">
-          <Sparkles size={11} /> {guide ? (chaptersWritten ? "Write the rest" : "Write all")
-            : p.written ? "Solve the rest" : "Solve all"}
+    <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-ink-secondary" data-testid="unit-progress">
+      <span>{spin && <Loader2 size={12} className="mr-1 inline animate-spin" />}{text}</span>
+      {next && (
+        <button type="button" className="inline-flex items-center gap-1 text-accent-600 hover:underline"
+          title="Asks the AI in the chat" onClick={() => askChat(next.text, { step: next.step })}>
+          <MessageSquare size={11} /> {next.label}
         </button>
       )}
-      {solving && !solving.running && [...solving.edited.map((e) => `${e}: kept your edits (Redo it for the AI's version)`),
-        ...solving.errors].map((e) => (
-        <span key={e} className="w-full text-amber-700 dark:text-amber-300">{e}</span>
-      ))}
-      {p.written > 0 && onCheckAll && !guide && (
-        <button type="button" onClick={onCheckAll} disabled={checkingAll}
-          title="A second, blind solve of every answer, compared with the note. It only flags."
-          className="inline-flex h-6 items-center gap-1 rounded-md px-2 ring-1 ring-border hover:bg-surface-hover disabled:opacity-60">
-          {checkingAll ? <Loader2 size={11} className="animate-spin" /> : <ShieldCheck size={11} />}
-          {checkingAll ? "Checking…" : "Check all with AI"}
+      {p.toLook > 0 && p.next && (
+        <button type="button" className="inline-flex items-center gap-0.5 text-amber-700 hover:underline dark:text-amber-300"
+          onClick={() => onGo(p.next!)}>
+          {p.toLook} to look at <ChevronRight size={12} />
         </button>
       )}
-      {checkNote && !checkingAll && <span>{checkNote}</span>}
-      {sheetMissing && onWriteSheet && (
-        <button type="button" onClick={onWriteSheet} disabled={writingSheet}
-          title="The Overview and the revision sheet (rules, answer key), from the answers in the note."
-          className="inline-flex h-6 items-center gap-1 rounded-md px-2 ring-1 ring-border hover:bg-surface-hover disabled:opacity-60">
-          {writingSheet ? <Loader2 size={11} className="animate-spin" /> : <Sparkles size={11} />}
-          {writingSheet ? "Writing the revision sheet…" : "Write the revision sheet"}
-        </button>
-      )}
-      {p.next && p.written > 0 && (
-        <button type="button" className="inline-flex items-center gap-0.5 text-ink hover:underline"
-          onClick={() => onNext(p.next!)}>
-          Next <ChevronRight size={12} />
-        </button>
-      )}
+      {note && <span>{note}</span>}
+      {problems.map((e) => <span key={e} className="w-full text-amber-700 dark:text-amber-300">{e}</span>)}
     </div>
   );
 }
@@ -290,9 +200,6 @@ function UnitMenu({ u, api, problems, isLeaf, sourceTitle, onOpenSource, onClose
       clearTimeout(t);
     };
   }, []);
-  const [asking, setAsking] = useState(false);
-  const [note, setNote] = useState("");
-  const [error, setError] = useState<string | null>(null);
   const busy = api.busy.has(u.key);
   const checking = api.checking.has(u.key) || api.checking.has("");
   const answers = answersUnder(api.units, u.key);
@@ -304,25 +211,9 @@ function UnitMenu({ u, api, problems, isLeaf, sourceTitle, onOpenSource, onClose
   const guide = u.skill === GUIDE;
   const missing = guideMissing(u);
 
-  async function check() {
-    setError(null);
-    try {
-      await api.check(u.key);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not check it.");
-    }
-  }
-
-  async function redo(withNote: string) {
-    setError(null);
-    try {
-      await api.redo(u.key, withNote);
-      setAsking(false);
-      setNote("");
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not write it again.");
-    }
-  }
+  const name = guide && u.kind === "chapter"
+    ? `chapter ${chapterNo(guideStep(api.units), u)}` : u.title;
+  const ask = (text: string, opts: Parameters<typeof askChat>[1]) => { askChat(text, opts); onClose(); };
 
   return (
     <div ref={box} className="absolute right-6 top-0 z-30 w-72 rounded-lg border border-border bg-surface p-2.5 text-[12.5px] shadow-lg"
@@ -348,32 +239,42 @@ function UnitMenu({ u, api, problems, isLeaf, sourceTitle, onOpenSource, onClose
           <ExternalLink size={12} /> {sourceTitle(u.resource_id)} · p.{u.page}
         </button>
       )}
-      {u.pending && (
-        <div className="my-1.5 flex items-center gap-1 rounded-md bg-accent-500/10 px-2 py-1">
-          <span className="mr-auto text-accent-600">New version</span>
-          <button type="button" className={btn} onClick={() => void api.keep(u.key)}><Check size={12} /> Keep</button>
-          <button type="button" className={btn} onClick={() => { api.backToOld(u.key).catch((e) => setError(e instanceof Error ? e.message : "Could not go back.")); }}><Undo2 size={12} /> Back to old</button>
-        </div>
-      )}
+      {/* Each step is a message in the chat: the AI does it, and says how it went. */}
       <div className="flex flex-wrap gap-1">
         {isLeaf && u.state !== "planned" && (
           <button type="button" className={btn} onClick={() => void api.setChecked(u.key, u.state !== "checked")}>
             <Check size={12} /> {u.state === "checked" ? "Not checked" : "Mark checked"}
           </button>
         )}
-        <button type="button" className={btn} disabled={busy} onClick={() => void redo("")}>
-          <RotateCcw size={12} /> {u.state === "planned" ? (guide ? "Write" : "Solve") : "Redo"}
-        </button>
-        {u.state !== "planned" && (
-          <button type="button" className={btn} disabled={busy} onClick={() => setAsking((a) => !a)}>
-            Redo with a note…
-          </button>
+        {u.pending && (
+          <button type="button" className={btn} onClick={() => void api.keep(u.key)}><Check size={12} /> Keep the new version</button>
         )}
-        {u.state !== "planned" && !guide && (
-          <button type="button" className={btn} disabled={busy || checking} onClick={() => void check()}
-            title="A second, blind solve compared with the answer in the note. It only flags.">
-            <ShieldCheck size={12} /> Check with AI
+        {u.state === "planned" ? (
+          <button type="button" className={btn} disabled={busy} onClick={() => ask(`${guide ? "Write" : "Solve"} ${name}.`,
+            { step: { tool: guide ? "guide.write" : "worksheet.solve", args: { part: u.key } } })}>
+            <MessageSquare size={12} /> {guide ? "Write" : "Solve"} it
           </button>
+        ) : (
+          <>
+            <button type="button" className={btn} disabled={busy}
+              onClick={() => ask(`${guide ? "In" : "About"} ${name}: `, { draft: true })}>
+              <MessageSquare size={12} /> Change it…
+            </button>
+            {(u.versions ?? []).length > 0 && (
+              <button type="button" className={btn} disabled={busy}
+                onClick={() => ask(`Put back the earlier version of ${name}.`,
+                  { step: { tool: guide ? "guide.restore" : "worksheet.restore", args: { part: u.key } } })}>
+                <Undo2 size={12} /> Earlier version
+              </button>
+            )}
+            {!guide && (
+              <button type="button" className={btn} disabled={busy || checking}
+                title="A second, blind solve compared with the answer in the note. It only flags."
+                onClick={() => ask(`Check ${name}.`, { step: { tool: "worksheet.check", args: { part: u.key } } })}>
+                <ShieldCheck size={12} /> Check it
+              </button>
+            )}
+          </>
         )}
       </div>
       {checking && <p className="mt-1.5 text-ink-secondary"><Loader2 size={11} className="mr-1 inline animate-spin" />Solving it again, blind…</p>}
@@ -399,24 +300,7 @@ function UnitMenu({ u, api, problems, isLeaf, sourceTitle, onOpenSource, onClose
           ))}
         </div>
       )}
-      {asking && (
-        <div className="mt-1.5 space-y-1.5">
-          <div className="flex flex-wrap gap-1">
-            {(guide ? GUIDE_PRESETS : PRESETS).map((p) => (
-              <button key={p} type="button" className={`${btn} ring-1 ring-border`} disabled={busy}
-                onClick={() => void redo(p)}>{p}</button>
-            ))}
-          </div>
-          <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={2} autoFocus
-            placeholder={guide ? "What should change? e.g. derive it step by step, as on the slide"
-              : "What should change? e.g. use Gauss's law as in the course"}
-            className="w-full resize-none rounded-md border border-border bg-transparent px-2 py-1 text-[12.5px] outline-none" />
-          <button type="button" className={`${btn} ring-1 ring-border`} disabled={busy || !note.trim()}
-            onClick={() => void redo(note.trim())}>Redo with this note</button>
-        </div>
-      )}
       {busy && <p className="mt-1.5 text-ink-secondary"><Loader2 size={11} className="mr-1 inline animate-spin" />Writing it again…</p>}
-      {error && <p className="mt-1.5 text-red-600">{error}</p>}
     </div>
   );
 }

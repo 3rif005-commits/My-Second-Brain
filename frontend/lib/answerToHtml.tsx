@@ -101,6 +101,11 @@ function placeBlocks(html: string, citations: Citation[], inserts: SourceInsert[
   return body.innerHTML;
 }
 
+/** A note change's HTML with its [[src:…]] tokens turned into the real items. */
+export function placeSourceItems(html: string, inserts: SourceInsert[], noteId: string): string {
+  return placeBlocks(html, [], inserts, noteId);
+}
+
 export function answerToHtml(md: string, citations: Citation[] = [],
                              inserts: SourceInsert[] = [], noteId = ""): string {
   const html = renderToStaticMarkup(

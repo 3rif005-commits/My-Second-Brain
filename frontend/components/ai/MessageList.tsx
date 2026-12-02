@@ -1,7 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { Sparkles } from "lucide-react";
+import { Loader2, Sparkles } from "lucide-react";
 import { Markdown } from "@/lib/markdown/Markdown";
 import { resolveCitations } from "@/lib/answerToHtml";
 import type { Citation } from "@/lib/workspace";
@@ -22,6 +22,13 @@ import type { UploadFile } from "./panelSources";
 import { linkBareNoteRefs } from "@/lib/markdown/blockPreview";
 import { BlockPreviewLink } from "@/lib/markdown/components/BlockPreviewLink";
 
+/** What the student can say next, one tap away: `send` is sent as a message (`do` is the
+ *  step itself, run whatever the model makes of the words), `draft` only fills the input. */
+export interface Suggestion {
+  label: string; send?: string; draft?: string;
+  do?: { tool: string; args: Record<string, unknown> };
+}
+
 export type StreamItem =
   | { kind: "user"; id: string; content: string }
   | { kind: "assistant"; id: string; content: string; streaming?: boolean;
@@ -34,8 +41,14 @@ export type StreamItem =
       inserted?: string; undoNote?: string;
       /** Changes this answer made to the open note (lib/noteOps.ts), each kept or undone. */
       noteOps?: { id: string; noteId: string; summary: string; state: "applied" | "kept" | "undone" | "failed"; error?: string }[];
-      /** Worksheet parts this answer handed to the note's solver (worksheet.solve). */
-      unitRuns?: { id: string; summary: string; state: "writing" | "done" | "failed"; error?: string }[];
+      /** Parts this answer handed to the note's own writer (guide.write, worksheet.solve). */
+      unitRuns?: { id: string; noteId: string; key: string; action: string; redo?: boolean; summary: string;
+        state: "writing" | "done" | "failed"; error?: string; progress?: string; said?: string }[];
+      /** What it is doing right now ("AI Grid: timed out. Trying again…"). */
+      status?: string;
+      /** Why it could not finish: shown in the reply, with Try again. */
+      failed?: string;
+      suggestions?: Suggestion[];
       /** Where it ran and why (routing). `private`: written from private
        *  notes on the device — a later cloud turn gets a placeholder. */
       route?: RouteInfo; private?: boolean;
@@ -52,7 +65,9 @@ export type StreamItem =
       sources?: { title: string; href: string }[] }
   | { kind: "privacy"; id: string; query: string; withheld: { id: string; title: string }[];
       slot: string; model?: string; scopeNoteId?: string; resolved?: string }
-  | { kind: "job"; id: string; job: PanelJob }
+  /** What the AI said between two steps of one answer (the history skips it). */
+  | { kind: "said"; id: string; content: string }
+  | { kind: "job"; id: string; job: PanelJob; suggestions?: Suggestion[] }
   | { kind: "upload"; id: string; title: string; files: UploadFile[] }
   | { kind: "notice"; id: string; content: string }
   | { kind: "skill"; id: string; name: string }
@@ -74,13 +89,15 @@ interface Props {
   renderPrivacy?: (item: Extract<StreamItem, { kind: "privacy" }>) => ReactNode;
   /** Ask an answer's question again on another slot. */
   onRerun?: (item: Extract<StreamItem, { kind: "assistant" }>, slot: string) => void;
+  /** Ask a question that failed again. */
+  onRetry?: (item: Extract<StreamItem, { kind: "assistant" }>) => void;
   busy?: boolean;
   /** In the workspace: [n] become chips that jump to the cited page. */
   onCitation?: (c: Citation) => void;
   colorIndex?: Map<string, number>;
 }
 
-export function MessageList({ items, onApprove, renderJob, renderAnswerActions, renderPrivacy, onRerun, busy, onCitation, colorIndex }: Props) {
+export function MessageList({ items, onApprove, renderJob, renderAnswerActions, renderPrivacy, onRerun, onRetry, busy, onCitation, colorIndex }: Props) {
   return (
     <div className="px-4 py-5 flex flex-col gap-5">
       {items.map((item, i) => {
@@ -127,6 +144,14 @@ export function MessageList({ items, onApprove, renderJob, renderAnswerActions, 
           return <SkillBadge key={item.id} names={names} />;
         }
 
+        if (item.kind === "said") {
+          return (
+            <div key={item.id} className="prose prose-sm max-w-none pl-[30px] text-[13px] leading-relaxed text-ink-secondary dark:prose-invert prose-p:my-0.5">
+              <Markdown>{item.content.replace(/\s*\[\d{1,2}\]/g, "")}</Markdown>
+            </div>
+          );
+        }
+
         if (item.kind === "skill_draft") {
           return <SkillDraftCard key={item.id} draft={item.draft} />;
         }
@@ -140,6 +165,7 @@ export function MessageList({ items, onApprove, renderJob, renderAnswerActions, 
               summary={item.summary}
               deniedReason={item.denied}
               requiresApproval={item.requiresApproval}
+              running={busy}
               onApprove={item.approvalKey && onApprove
                 ? () => onApprove(item.approvalKey!)
                 : undefined}
@@ -167,7 +193,11 @@ export function MessageList({ items, onApprove, renderJob, renderAnswerActions, 
                     : <Markdown components={RUNNABLE}>{linkBareNoteRefs(item.citations?.length ? resolveCitations(content, item.citations) : content)}</Markdown>;
                 })()}
               </div>
-              {item.streaming && (
+              {item.streaming && item.status ? (
+                <p className="flex items-center gap-1.5 text-[12.5px] text-ink-tertiary" role="status">
+                  <Loader2 size={12} className="shrink-0 animate-spin" />{item.status}
+                </p>
+              ) : item.streaming && (
                 <span className="inline-block w-0.5 h-[1em] bg-accent-400 animate-pulse ml-0.5 align-middle rounded-full" />
               )}
               {item.route && (
@@ -182,7 +212,18 @@ export function MessageList({ items, onApprove, renderJob, renderAnswerActions, 
                   ))}
                 </div>
               ) : null}
-              {!item.streaming && item.content && renderAnswerActions?.(item)}
+              {item.failed && (
+                <div className="mt-1 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[12.5px] text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300"
+                  data-testid="turn-failed">
+                  {item.failed}
+                  {!item.streaming && onRetry && item.query && (
+                    <button type="button" disabled={busy} onClick={() => onRetry(item)}
+                      className="ml-2 font-medium underline underline-offset-2 disabled:opacity-50">Try again</button>
+                  )}
+                </div>
+              )}
+              {(item.unitRuns?.length || (!item.streaming && (item.content || item.noteOps?.length)))
+                ? renderAnswerActions?.(item) : null}
             </div>
           </div>
         );

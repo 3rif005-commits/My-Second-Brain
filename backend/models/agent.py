@@ -146,3 +146,14 @@ class AgentRequest(BaseModel):
     # it and change it block by block (services/agent/note_tools.py).
     # None: an older page that can't apply note operations (no note tools then).
     note_outline: list[dict] | None = Field(default=None, max_length=3000)
+    # The page answers each note change (services/agent/client_calls.py), so the
+    # model is told what really happened. False: a page loaded before it could.
+    client_acks: bool = False
+    # The page carrying on a request that one message's limit cut (engine.TURN_SECONDS):
+    # how many times it has.
+    continues: int = 0
+    #: Asked again after a failure: the question is in the thread already.
+    retry: bool = False
+    #: A suggestion the student tapped ("Write chapter 2"): the step it stands for, run
+    #: before the model is asked anything. {"tool": "guide.write", "args": {"part": "2"}}
+    do: dict | None = None

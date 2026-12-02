@@ -227,8 +227,9 @@ def _insert(record: dict, summary: str, **extra) -> dict:
     return {
         "token": token,
         "summary": summary,
-        "use": (f"Put {token} on its own line in your reply where this belongs. "
-                "Insert turns it into the real block. Never write a URL for it."),
+        "use": (f"To put it in the note: note.insert with <p>{token}</p> in its html (or call this "
+                f"tool with `after`). To show it in your answer: put {token} on its own line. "
+                "Never write a URL for it."),
         **extra,
         "insert": {"token": token, **record},
     }
@@ -429,6 +430,63 @@ def search_source(args: dict, turn: SourceTurn) -> dict:
     return {"summary": f"{n} passage{'' if n == 1 else 's'} in {source.get('title')}",
             "source_id": str(source["id"]), "passages": passages,
             **({} if n else {"note": "No passage has those words; try other words."})}
+
+
+#: Text read_pages returns at once.
+READ_PAGES_CAP = 14_000
+
+
+def read_pages(args: dict, turn: SourceTurn) -> dict:
+    """A source's text, page by page (a video: minutes; a web page or a document:
+    sections), in order. Live 2026-12-02: asked what pages 9–14 say, the chat had
+    only a word search and a list of figures, and reported "text extraction didn't work"."""
+    source = turn.source(args.get("source_id"))
+    chunks = _chunks(str(source["id"]), turn.user_id)
+    if not chunks:
+        raise SourceToolError(f"{source.get('title')} has no text stored. Its figures may still be "
+                              "there: workspace.find_elements.")
+    kind = chunks[0].get("anchor_type") or "page"
+    if kind == "time":
+        first = parse_time(args.get("from") if args.get("from") not in (None, "") else 0)
+        last = parse_time(args["to"]) if args.get("to") not in (None, "") else first + 300
+    else:
+        try:
+            first = int(args.get("from") or 1)
+            last = int(args.get("to") or first)
+        except (TypeError, ValueError):
+            raise SourceToolError("from and to are page numbers.")
+    if last < first:
+        raise SourceToolError("`to` is before `from`.")
+    parts: list[str] = []
+    size, stopped, seen = 0, None, None
+    for c in chunks:
+        at = float(c.get("anchor_start") or 0)
+        end = float(c.get("anchor_end") or at)
+        inside = (first <= at <= last) or (at < first <= end and kind != "time") or \
+            (kind == "time" and end >= first and at <= last)
+        if not inside:
+            continue
+        text = (c.get("chunk_text") or "").strip()
+        head = f"[{_label(kind, at)}] " if at != seen else ""
+        if size + len(text) > READ_PAGES_CAP and parts:
+            stopped = at
+            break
+        seen = at
+        parts.append(head + text)
+        size += len(text)
+    if not parts:
+        have = sorted({int(float(c.get("anchor_start") or 0)) for c in chunks})
+        raise SourceToolError(f"No text on {_label(kind, first)}"
+                              + (f"–{_label(kind, last)}" if last != first else "")
+                              + f". This source has text from {_label(kind, have[0])} to "
+                                f"{_label(kind, have[-1])}. A page with only a picture has none: "
+                                "workspace.find_elements with that page.")
+    span = _label(kind, first) if last == first else f"{_label(kind, first)} to {_label(kind, last)}"
+    out = {"summary": f"read {span} of {source.get('title')}", "source_id": str(source["id"]),
+           "text": "\n\n".join(parts)}
+    if stopped is not None:
+        out["more"] = f"Stopped before {_label(kind, stopped)}: call again from there."
+    return out
 
 
 def insert_quote(args: dict, turn: SourceTurn) -> dict:
@@ -647,6 +705,13 @@ _SRC = {"type": "string", "description": "the source's id: src= in the excerpts,
 _EL = {"type": "string", "description": "an element_id from workspace.find_elements"}
 _TIME = {"type": ["number", "string"], "description": "seconds, or mm:ss"}
 _CAPTION = {"type": "string", "description": "optional caption shown under it"}
+_AFTER = {"type": "string", "description": "put it in the open note at once, after this block (an id "
+                                           "from the outline, or start / end). Leave out to only show "
+                                           "it in your answer, or to use its token in note html"}
+#: Tools whose result can go straight into the note.
+INSERTS = frozenset({"workspace.insert_quote", "workspace.insert_formula", "workspace.insert_table",
+                     "workspace.insert_figure", "workspace.capture_frame", "workspace.capture_clip",
+                     "workspace.capture_audio"})
 
 
 def _schema(name: str, description: str, props: dict, required: list[str]) -> dict:
@@ -671,6 +736,13 @@ SCHEMAS: list[dict] = [
             "Use it to find exact words to quote, or a moment to capture.",
             {"source_id": _SRC, "query": {"type": "string", "description": "words to look for"}},
             ["source_id", "query"]),
+    _schema("workspace.read_pages",
+            "Read a source's full text from one page to another (a video: from one time to "
+            "another). Use it whenever the question is about a part of the source, before "
+            "explaining or writing about it.",
+            {"source_id": _SRC, "from": {"type": ["integer", "string"], "description": "first page"},
+             "to": {"type": ["integer", "string"], "description": "last page (default: the same)"}},
+            ["source_id", "from"]),
     _schema("workspace.insert_quote",
             "Quote a source word for word, with a pill that jumps back to the place. "
             "Returns a token for your reply.",
@@ -709,8 +781,13 @@ SCHEMAS: list[dict] = [
             {"element_id": _EL, "source_id": _SRC, "at": _TIME}, []),
 ]
 
+for _t in SCHEMAS:
+    if _t["name"] in INSERTS:
+        _t["parameters"]["properties"]["after"] = _AFTER
+
 _RUN = {
     "workspace.list_sources": list_sources,
+    "workspace.read_pages": read_pages,
     "workspace.find_elements": find_elements,
     "workspace.search_source": search_source,
     "workspace.insert_quote": insert_quote,
@@ -726,7 +803,7 @@ _RUN = {
 NAMES = frozenset(_RUN)
 #: Tools that read only; the rest make a block, a file or a vision call.
 READS = frozenset({"workspace.list_sources", "workspace.find_elements",
-                   "workspace.search_source"})
+                   "workspace.search_source", "workspace.read_pages"})
 
 
 def execute(tool: str, args: dict, turn: SourceTurn) -> dict:

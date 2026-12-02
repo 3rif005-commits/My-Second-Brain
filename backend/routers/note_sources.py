@@ -923,6 +923,9 @@ def redo_unit(note_id: str, key: str, body: UnitRedo, authorization: str = Heade
                           body.before_html[:150_000], body.ai_html[:150_000])
     except ValueError as e:
         raise HTTPException(status_code=400, detail={"error": str(e)})
+    except RuntimeError as e:
+        # Every model failed: the chat and the note say which and why, not "500".
+        raise HTTPException(status_code=502, detail={"error": str(e)[:400]})
 
 
 @router.post("/notes/{note_id}/units/finish")
@@ -958,11 +961,35 @@ def part_skeleton(note_id: str, key: str, authorization: str = Header()):
     """A part's skeleton and its place, to put back a part whose heading left the note."""
     user_id = get_user_id(authorization)
     _own_note(note_id, user_id)
-    from services.workspace import units
+    from services.workspace import guide_units, units
     try:
+        if guide_units.is_guide(units.load_rows(note_id, user_id)):
+            return guide_units.part_skeleton(note_id, user_id, key)
         return units.part_skeleton(note_id, user_id, key)
     except ValueError as e:
         raise HTTPException(status_code=404, detail={"error": str(e)})
+
+
+class ChatAck(BaseModel):
+    ticket: str
+    ok: bool
+    error: str = ""
+    landed: list[str] = []
+    outline: list[dict] | None = None
+    html: str = ""
+    data: dict = {}
+
+
+@router.post("/notes/{note_id}/chat/ack")
+def chat_ack(note_id: str, body: ChatAck, authorization: str = Header()):
+    """The browser says what it did with a change the chat made to the open note."""
+    user_id = get_user_id(authorization)
+    from services.agent import client_calls
+    heard = client_calls.answer(body.ticket, user_id, {
+        "ok": body.ok, "error": body.error[:500], "landed": body.landed[:400],
+        "outline": body.outline[:3000] if body.outline is not None else None,
+        "html": body.html[:60_000], "data": body.data})
+    return {"heard": heard}
 
 
 class UnitQuestion(BaseModel):

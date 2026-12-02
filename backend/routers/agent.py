@@ -5,7 +5,9 @@ chat_threads on completion.
 """
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import uuid
 from pathlib import Path
 
@@ -52,43 +54,141 @@ async def agent_endpoint(
 
     thread_id = body.thread_id or str(uuid.uuid4())
     # Append user message to thread (or create thread). A replay of the same
-    # question — an approval, a privacy choice, "Ask again on" — is already there.
-    replay = bool(body.approvals or body.release or body.withheld_ok or body.override_of)
+    # question — an approval, a privacy choice, "Ask again on", a request carrying
+    # on past one message's limit — is already there.
+    replay = bool(body.approvals or body.release or body.withheld_ok or body.override_of
+                  or body.continues or body.retry)
     if not (replay and body.thread_id):
         thread_id = _append_user_message_to_thread(thread_id, user_id, body) or thread_id
         body.thread_id = thread_id      # the engine logs the route against it
 
     if body.job and body.surface == "workspace" and body.current_note_id:
-        return StreamingResponse(_job_stream(body, user_id, thread_id),
+        return StreamingResponse(_alive(_job_stream(body, user_id, thread_id)),
                                  media_type="text/event-stream")
 
     async def stream():
-        last_assistant_text = ""
-        route: dict | None = None
-        actions: dict | None = None
-        async for ev in run_turn(body, user_id=user_id, skill_registry=registry):
-            # Override thread_id with our own so the row matches the SSE
-            if ev.get("type") == "done":
-                ev = {**ev, "thread_id": thread_id}
-            if ev.get("type") == "text":
-                last_assistant_text += ev["content"]
-            if ev.get("type") == "retract":
-                # A reply the engine took back (it claimed what it hadn't done, or
-                # was cut off): the thread keeps what the student is left seeing.
-                n = int(ev.get("chars") or 0)
-                last_assistant_text = last_assistant_text[:-n] if n else last_assistant_text
-            if ev.get("type") == "route":
-                route = ev
-            if ev.get("type") == "turn_actions":
-                actions = ev
+        kept = _Kept()
+        try:
+            async for ev in run_turn(body, user_id=user_id, skill_registry=registry):
+                # Override thread_id with our own so the row matches the SSE
+                if ev.get("type") == "done":
+                    ev = {**ev, "thread_id": thread_id}
+                kept.see(ev)
+                yield "data: " + json.dumps(ev) + "\n\n"
+        except asyncio.CancelledError:
+            # Stopped by the student, or the page went away: the thread keeps what was said.
+            kept.error = kept.error or "stopped"
+            asyncio.get_running_loop().run_in_executor(None, kept.save, thread_id)
+            raise
+        except Exception as e:                          # noqa: BLE001
+            # A bug in the turn used to end the stream with nothing said.
+            logger.exception("chat turn failed")
+            ev = {"type": "error", "content": f"Something went wrong on the server: "
+                                              f"{str(e)[:200] or type(e).__name__}"}
+            kept.see(ev)
             yield "data: " + json.dumps(ev) + "\n\n"
-
+            yield "data: " + json.dumps({"type": "done", "thread_id": thread_id}) + "\n\n"
         # Persist assistant message after stream completes
-        _append_assistant_message_to_thread(thread_id, last_assistant_text,
-                                            route=route, actions=actions)
+        await asyncio.to_thread(kept.save, thread_id)
         yield "data: [DONE]\n\n"
 
-    return StreamingResponse(stream(), media_type="text/event-stream")
+    return StreamingResponse(_alive(stream()), media_type="text/event-stream")
+
+
+logger = logging.getLogger(__name__)
+
+#: Seconds without an event before a sign of life is sent: a chapter takes a minute or
+#: two to write and a thinking model is quiet for one, and a silent stream gets cut.
+PING_SECONDS = 8
+
+
+async def _alive(source):
+    """`source`, with a ping whenever it has been quiet. The source runs in ONE task
+    (the turn's privacy scope is a context variable), and is stopped when the reader
+    goes away."""
+    queue: asyncio.Queue = asyncio.Queue()
+    end = object()
+
+    async def pump():
+        try:
+            async for item in source:
+                await queue.put(item)
+        finally:
+            await queue.put(end)
+
+    task = asyncio.create_task(pump())
+    try:
+        while True:
+            try:
+                item = await asyncio.wait_for(queue.get(), PING_SECONDS)
+            except asyncio.TimeoutError:
+                yield "data: " + json.dumps({"type": "ping"}) + "\n\n"
+                continue
+            if item is end:
+                break
+            yield item
+    finally:
+        task.cancel()
+
+
+class _Kept:
+    """What the thread keeps of a turn: the words the student is left seeing, the steps
+    between them, where it ran, what it really did."""
+
+    def __init__(self) -> None:
+        self.parts: list[dict] = []          # {"t": text} | {"tool": …, "summary"/"denied": …}
+        self.route: dict | None = None
+        self.actions: dict | None = None
+        self.error = ""
+
+    def see(self, ev: dict) -> None:
+        kind = ev.get("type")
+        if kind == "text":
+            if self.parts and "t" in self.parts[-1]:
+                self.parts[-1]["t"] += ev["content"]
+            else:
+                self.parts.append({"t": ev["content"]})
+        elif kind == "retract":
+            # A reply the engine took back (it claimed what it hadn't done, or was cut
+            # off): the thread keeps what the student is left seeing.
+            n = int(ev.get("chars") or 0)
+            for part in reversed(self.parts):
+                if n <= 0:
+                    break
+                if "t" in part:
+                    drop = min(n, len(part["t"]))
+                    part["t"] = part["t"][:len(part["t"]) - drop]
+                    n -= drop
+        elif kind == "tool_call":
+            self.parts.append({"tool": ev.get("tool"), "id": ev.get("id")})
+        elif kind in ("tool_result", "tool_denied"):
+            for part in reversed(self.parts):
+                if part.get("id") == ev.get("id") and "tool" in part:
+                    part["summary" if kind == "tool_result" else "denied"] = str(
+                        ev.get("summary") or ev.get("reason") or "")[:200]
+                    break
+        elif kind == "route":
+            self.route = ev
+        elif kind == "model" and self.route is not None:
+            self.route = {**self.route, "provider": ev.get("provider"), "model": ev.get("model")}
+        elif kind == "turn_actions":
+            self.actions = ev
+        elif kind == "error":
+            self.error = str(ev.get("content") or "")
+
+    def text(self) -> str:
+        said = "\n\n".join(p["t"].strip() for p in self.parts if p.get("t", "").strip())
+        if not said and self.error:
+            # Never a question with nothing under it.
+            said = f"(No answer: {self.error[:300]})"
+        return said
+
+    def save(self, thread_id: str) -> None:
+        steps = [p for p in self.parts if "tool" in p or p.get("t", "").strip()]
+        _append_assistant_message_to_thread(
+            thread_id, self.text(), route=self.route, actions=self.actions,
+            steps=[{k: v for k, v in p.items() if k != "id"} for p in steps][:80]
+            if any("tool" in p for p in steps) else None)
 
 
 async def _job_stream(body: AgentRequest, user_id: str, thread_id: str):
@@ -98,6 +198,15 @@ async def _job_stream(body: AgentRequest, user_id: str, thread_id: str):
     inserted)."""
     from services.workspace.chat import run_skill_in_chat, summarize_result
     said = ""
+    plan = await asyncio.to_thread(_standing_plan, body, user_id)
+    if plan:
+        # The guide's plan is being written from: the job never replaces it unasked.
+        yield "data: " + json.dumps({"type": "text", "content": plan["text"]}) + "\n\n"
+        yield "data: " + json.dumps({"type": "suggestions", "items": plan["items"]}) + "\n\n"
+        await asyncio.to_thread(_append_assistant_message_to_thread, thread_id, plan["text"])
+        yield "data: " + json.dumps({"type": "done", "thread_id": thread_id}) + "\n\n"
+        yield "data: [DONE]\n\n"
+        return
     async for ev in run_skill_in_chat(body.current_note_id, user_id, body.job, body.focus):
         if ev.get("type") == "result":
             said = f"{ev.get('title', body.job)} ready — {summarize_result(ev)}."
@@ -105,8 +214,59 @@ async def _job_stream(body: AgentRequest, user_id: str, thread_id: str):
             said = f"{body.job} could not run: {ev.get('content', '')}"
         yield "data: " + json.dumps(ev) + "\n\n"
     _append_assistant_message_to_thread(thread_id, said or f"{body.job} finished.")
+    items = await asyncio.to_thread(_plan_suggestions, body.current_note_id, user_id)
+    if items:
+        yield "data: " + json.dumps({"type": "suggestions", "items": items}) + "\n\n"
     yield "data: " + json.dumps({"type": "done", "thread_id": thread_id}) + "\n\n"
     yield "data: [DONE]\n\n"
+
+
+def _plan(note_id: str | None, user_id: str):
+    """(guide, worksheet): the open note's plan, as the chat's tools see it."""
+    from services.agent import note_tools
+    try:
+        from services.workspace import units
+        rows = units.load_rows(note_id, user_id)
+    except Exception:                                   # noqa: BLE001 (no table, offline)
+        return None, None
+    if not any(r.get("parent_key") == "" for r in rows):
+        return None, None
+    if any(r.get("skill") == "study-guide" for r in rows):
+        return note_tools.GuideTurn(note_id, rows), None
+    return None, note_tools.WorksheetTurn(note_id, rows)
+
+
+def _plan_suggestions(note_id: str | None, user_id: str) -> list[dict]:
+    from services.agent import note_tools
+    return note_tools.units_suggestions(*_plan(note_id, user_id))
+
+
+#: "/study-guide again …": a new plan, asked for in words.
+_AGAIN = ("again", "new", "replan", "re-plan", "restart")
+
+
+def _standing_plan(body: AgentRequest, user_id: str) -> dict | None:
+    """`/study-guide` on a note whose guide is being written (a chapter written, its
+    heading still bound): say so and offer both, instead of throwing the plan away
+    (live 2026-12-02). "/study-guide again" plans anew."""
+    if body.job != "study-guide":
+        return None
+    words = (body.focus or "").strip().split()
+    if words and words[0].lower().strip(":,.") in _AGAIN:
+        body.focus = " ".join(words[1:])
+        return None
+    guide, _ = _plan(body.current_note_id, user_id)
+    written = [c for c in guide.chapters() if c.get("state") != "planned"] if guide else []
+    if not written:
+        return None
+    total = len(guide.chapters())
+    text = (f"This note already has a study guide: {total} chapters planned, {len(written)} written. "
+            "I left it as it is. I can go on with it, or plan it again from the start (the written "
+            "text stays in the note; the plan is replaced).")
+    from services.agent import note_tools
+    items = [i for i in note_tools.units_suggestions(guide, None) if "send" in i]
+    items.append({"label": "Plan it again", "send": f"/study-guide again {body.focus}".strip()})
+    return {"text": text, "items": items}
 
 
 def _append_user_message_to_thread(
@@ -157,7 +317,8 @@ _ROUTE_KEPT = ("decision_id", "slot", "provider", "model", "decided_by",
 
 def _append_assistant_message_to_thread(thread_id: str, content: str,
                                         route: dict | None = None,
-                                        actions: dict | None = None) -> None:
+                                        actions: dict | None = None,
+                                        steps: list[dict] | None = None) -> None:
     if not content:
         return
     supabase = get_supabase()
@@ -183,6 +344,11 @@ def _append_assistant_message_to_thread(thread_id: str, content: str,
         message["actions"] = [{"id": a.get("id"), "what": a.get("what")}
                               for a in actions.get("actions") or []][:40]
         message["changed"] = bool(actions.get("changed"))
+        if actions.get("final"):
+            # The reply without the narration between its steps: what the next turn reads.
+            message["final"] = actions["final"]
+    if steps:
+        message["steps"] = steps
     messages = existing["messages"] + [message]
     update: dict = {"messages": messages}
     # First assistant reply → set a short auto-title if the title was the

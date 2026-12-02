@@ -22,7 +22,7 @@ _HYBRID = re.compile(r"qwen-?3", re.I)
 #: At or under this a one-shot call can't afford thinking.
 SMALL_BUDGET = 2048
 #: Room for a chat round that thinks first.
-CHAT_MAX_TOKENS = 6144
+CHAT_MAX_TOKENS = 8192
 
 NO_THINKING = {"chat_template_kwargs": {"enable_thinking": False}}
 

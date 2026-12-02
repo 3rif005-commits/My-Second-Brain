@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { AppWindow, Bot, History, PanelBottom, PanelRight, Plus, Sparkles, X } from "lucide-react";
-import { Chat, type WorkspaceBinding } from "./Chat";
+import { Chat, type PanelPrefill, type WorkspaceBinding } from "./Chat";
 import {
   NEW_TAB_TITLE, addTab, clampFloat, closePanelTab, freshTabs, patchTab, readPanelTabs, showTab,
   type DockSide, type FloatRect, type PanelTabs, PANEL_TABS_KEY,
@@ -49,7 +49,7 @@ interface SidePanelProps {
   /** Bumped by ⌘K: focus the input. */
   focusNonce?: number;
   /** Text to put in the input (a new nonce each time). */
-  prefill?: { text: string; nonce: number } | null;
+  prefill?: PanelPrefill | null;
 }
 
 /** Conversation tabs, as this device left them. */

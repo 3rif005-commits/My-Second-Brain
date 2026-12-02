@@ -1,6 +1,9 @@
 "use client";
 
+// One step the AI took, in words: what it did once it is done, what it is doing while it
+// runs, and why when it could not (never just "denied": that told nobody anything).
 import { useState } from "react";
+import { Loader2 } from "lucide-react";
 
 interface Props {
   tool: string;
@@ -11,57 +14,80 @@ interface Props {
    * this itself, which is the whole point of the gate. */
   requiresApproval?: boolean;
   onApprove?: () => void;
+  /** The answer it belongs to is still being written. */
+  running?: boolean;
 }
 
-const TOOL_ICONS: Record<string, string> = {
-  "brain.search_brain": "🔍",
-  "brain.get_note":     "📖",
-  "brain.list_notes":   "📚",
-  "brain.create_note":  "✨",
-  "brain.update_note":  "✏️",
-  "brain.delete_note":  "🗑️",
-  "brain.link_notes":   "🔗",
-  "brain.set_mastery":  "🎯",
-  "brain.get_backlinks":"🪞",
-  "memory.remember":    "🧠",   // About you (Settings → About you)
-  "web.search_web":     "🌐",   // HACKATHON-TAVILY: web research (Tavily)
+/** [icon, what it is doing] */
+const TOOLS: Record<string, [string, string]> = {
+  "brain.search_brain": ["🔍", "search your notes"],
+  "brain.get_note":     ["📖", "read a note"],
+  "brain.list_notes":   ["📚", "list your notes"],
+  "brain.create_note":  ["✨", "create a note"],
+  "brain.update_note":  ["✏️", "update a note"],
+  "brain.delete_note":  ["🗑️", "delete a note"],
+  "brain.link_notes":   ["🔗", "link notes"],
+  "brain.set_mastery":  ["🎯", "set mastery"],
+  "brain.get_backlinks":["🪞", "read backlinks"],
+  "memory.remember":    ["🧠", "remember"],      // About you (Settings → About you)
+  "web.search_web":     ["🌐", "search the web"],   // HACKATHON-TAVILY: web research (Tavily)
+  "skill.load":         ["📐", "read its instructions"],
   // The open note, block by block (lib/noteOps.ts)
-  "note.insert":        "➕",
-  "note.replace":       "✏️",
-  "note.delete":        "➖",
-  "note.insert_live":   "📈",
+  "note.read":          ["👁️", "read the note"],
+  "note.insert":        ["➕", "add to the note"],
+  "note.replace":       ["✏️", "rewrite in the note"],
+  "note.delete":        ["➖", "remove from the note"],
+  "note.move":          ["↕️", "move in the note"],
+  "note.undo":          ["↩️", "take a change back"],
+  "note.insert_live":   ["📈", "add a live block"],
+  // Its study guide or worksheet, written by the note's own writer
+  "guide.write":        ["📖", "write the study guide"],
+  "guide.restore":      ["↩️", "put a version back"],
+  "worksheet.solve":    ["✏️", "solve in the note"],
+  "worksheet.check":    ["🛡️", "check answers"],
+  "worksheet.restore":  ["↩️", "put a version back"],
+  // Its sources
+  "workspace.read_pages": ["📄", "read the source's pages"],
+  "workspace.search":     ["🔍", "search the sources"],
+  "workspace.find_elements": ["🔍", "look for figures, tables and formulas"],
+  "workspace.look_at":    ["👁️", "look at a picture"],
+  "workspace.run_job":    ["⚙️", "run a job"],
 };
 
 export function ToolEvent({ tool, args, summary, deniedReason,
-                            requiresApproval, onApprove }: Props) {
+                            requiresApproval, onApprove, running }: Props) {
   const [open, setOpen] = useState(false);
   const [sent, setSent] = useState(false);
   const mcp = tool.startsWith("mcp.");
-  const icon = TOOL_ICONS[tool] ?? (mcp ? "🔌" : "🛠️");
+  const [icon, doing] = TOOLS[tool] ?? [mcp ? "🔌" : "🛠️", ""];
   // mcp.<server>.<tool> reads "server · tool"; brain.<tool> reads "tool".
   const parts = tool.split(".").slice(1);
-  const label = (mcp && parts.length > 1
+  const label = doing || (mcp && parts.length > 1
     ? `${parts[0]} · ${parts.slice(1).join(".")}`
     : parts.join(".")).replace(/_/g, " ");
   const pending = requiresApproval && !sent;
+  const working = running && summary === undefined && !deniedReason;
 
   return (
-    <div className="my-2">
+    <div className="-my-2.5 pl-[30px]">
       <button
         onClick={() => setOpen((v) => !v)}
-        className={`text-xs flex items-center gap-2 px-2 py-1 rounded-md transition-colors ${
+        className={`flex max-w-full items-start gap-2 rounded-md px-2 py-1 text-left text-xs transition-colors ${
           pending
             ? "bg-amber-50 dark:bg-amber-900/20 text-amber-800 dark:text-amber-200 hover:bg-amber-100"
             : deniedReason
-              ? "bg-red-50 dark:bg-red-900/20 text-red-700 dark:text-red-300 hover:bg-red-100"
-              : "bg-gray-50 dark:bg-gray-800 text-gray-600 dark:text-gray-400 hover:bg-gray-100"
+              ? "bg-amber-50/60 dark:bg-amber-900/10 text-amber-800 dark:text-amber-200 hover:bg-amber-100"
+              : "text-ink-tertiary hover:bg-surface-hover"
         }`}
       >
-        <span>{icon}</span>
-        <span>{label}</span>
-        {summary && <span className="text-gray-400">— {summary}</span>}
-        {deniedReason && <span>· {pending ? "needs your OK" : "denied"}</span>}
-        <span className="ml-1 text-gray-400">{open ? "▾" : "▸"}</span>
+        <span className="shrink-0">{icon}</span>
+        <span className="min-w-0">
+          <span>{label}</span>
+          {summary && <span className="text-ink-tertiary">{` — ${summary}`}</span>}
+          {deniedReason && <span>{pending ? " · needs your OK" : ` · not done: ${deniedReason.slice(0, 180)}`}</span>}
+        </span>
+        {working && <Loader2 size={11} className="mt-0.5 shrink-0 animate-spin" />}
+        <span className="shrink-0 text-ink-disabled">{open ? "▾" : "▸"}</span>
       </button>
 
       {pending && (
@@ -79,9 +105,9 @@ export function ToolEvent({ tool, args, summary, deniedReason,
         </div>
       )}
       {open && (
-        <div className="mt-1 ml-6 p-2 rounded-md bg-gray-50 dark:bg-gray-800 text-[11px] font-mono text-gray-600 dark:text-gray-300">
-          <div><b>args:</b> {JSON.stringify(args)}</div>
-          {deniedReason && <div className="text-red-600 mt-1"><b>denied:</b> {deniedReason}</div>}
+        <div className="mt-1 ml-6 p-2 rounded-md bg-gray-50 dark:bg-gray-800 text-[11px] font-mono text-gray-600 dark:text-gray-300 break-words">
+          <div><b>{tool}:</b> {JSON.stringify(args)}</div>
+          {deniedReason && <div className="text-amber-700 mt-1"><b>why:</b> {deniedReason}</div>}
         </div>
       )}
     </div>

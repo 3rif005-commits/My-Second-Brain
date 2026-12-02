@@ -9,7 +9,8 @@ import {
   attachCalloutChildren, extractCalloutChildren, inlineMathInTableCells, mergeRedundantToggleHeadings,
 } from "@/components/editor/calloutChildren";
 import { extractEmbeddedBlocks, mermaidToDiagrams, restoreEmbeddedBlocks } from "./embeddedBlocks";
-import { applyOp, noteOutline, undoOp, type NoteOp, type OpTarget } from "./noteOps";
+import { applyOp, noteOutline, readBlocks, undoOp, type NoteOp, type OpTarget } from "./noteOps";
+import { placeSourceItems } from "./answerToHtml";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyBlock = any;
@@ -122,5 +123,71 @@ describe("a change, applied and undone", () => {
   it("a block that is gone is said, not guessed", async () => {
     await expect(applyOp(t, op({ after: "no-such-block", html: "<p>x</p>" }))).rejects.toThrow(/no longer in the note/);
     await expect(applyOp(t, op({ action: "delete", target: "no-such-block" }))).rejects.toThrow(/no longer/);
+  });
+});
+
+// docs/AGENT_RELIABILITY_DIAGNOSIS.md: the chat sees what things look like, reads a
+// section in full, moves and rewrites runs, and puts source items straight in.
+describe("what the chat can see and do since 2026-12-02", () => {
+  const put = async (html: string) => editor.replaceBlocks(editor.document, await parse(editor, html));
+  // A callout's words are in its children.
+  const all = () => blocks().map((b: AnyBlock) => text(b) || text(b.children?.[0] ?? {}));
+
+  it("the outline tells a callout's kind, a toggle, a code block's language, a colour", async () => {
+    await put('<div data-type="callout" data-callout-type="TIP">Read it off.</div>'
+      + "<details><summary><h5>Why</h5></summary><p>Because.</p></details>"
+      + '<pre><code class="language-python">x = 1</code></pre>'
+      + '<blockquote><span data-style-type="textColor" data-value="red">Remember</span></blockquote>');
+    const o = noteOutline(editor.document);
+    expect(o.find((x) => x.type === "callout")).toMatchObject({ kind: "TIP" });
+    expect(o.find((x) => x.type === "heading")).toMatchObject({ toggle: true });
+    expect(o.find((x) => x.type === "codeBlock")).toMatchObject({ kind: "python" });
+    expect(o.find((x) => x.type === "quote")?.color).toBe("red");
+  });
+
+  it("reading a heading gives its whole section; with `through`, the run", async () => {
+    await put("<h2>A</h2><p>one</p><h3>A1</h3><p>two</p><h2>B</h2><p>three</p>");
+    const doc = editor.document;
+    const heads = readBlocks(t, op({ action: "read", target: doc[0].id }));
+    expect(heads.map(text)).toEqual(["A", "one", "A1", "two"]);
+    expect(readBlocks(t, op({ action: "read", target: doc[1].id })).map(text)).toEqual(["one"]);
+    expect(readBlocks(t, op({ action: "read", target: doc[1].id, through: doc[3].id })).map(text))
+      .toEqual(["one", "A1", "two"]);
+  });
+
+  it("a run is rewritten in one change, and Undo brings every block back", async () => {
+    await put("<p>one</p><p>two</p><p>three</p><p>four</p>");
+    const doc = editor.document;
+    const a = await applyOp(t, op({ action: "replace", target: doc[1].id, through: doc[2].id, html: "<p>2 and 3</p>" }));
+    expect(all()).toEqual(["one", "2 and 3", "four"]);
+    undoOp(t, a);
+    expect(all()).toEqual(["one", "two", "three", "four"]);
+  });
+
+  it("a block moves unchanged, never into itself, and goes back on Undo", async () => {
+    await put('<p>one</p><div data-type="callout" data-callout-type="TIP">tip</div><p>three</p>');
+    const doc = editor.document;
+    await expect(applyOp(t, op({ action: "move", target: doc[1].id, after: doc[1].id }))).rejects.toThrow("into itself");
+    const a = await applyOp(t, op({ action: "move", target: doc[1].id, after: doc[2].id }));
+    expect(all()).toEqual(["one", "three", "tip"]);
+    expect(blocks()[2]).toMatchObject({ type: "callout", props: { calloutType: "TIP" } });
+    undoOp(t, a);
+    expect(all()).toEqual(["one", "tip", "three"]);
+    const first = editor.document[0].id;
+    const up = await applyOp(t, op({ action: "move", target: editor.document[2].id, after: "start" }));
+    expect(all()[0]).toBe("three");
+    undoOp(t, up);
+    expect(all()).toEqual(["one", "tip", "three"]);
+    expect(editor.getBlock(first)).toBeTruthy();
+  });
+
+  it("a source token in a change becomes the real figure, with its page pill", async () => {
+    const html = placeSourceItems("<p>The step response:</p><p>[[src:ab12cd]]</p>", [{
+      token: "[[src:ab12cd]]", kind: "figure", source_id: "s1", note_id: "n", title: "Deck",
+      anchor_type: "page", value: 2, label: "Deck p. 2", url: "https://x.test/f.png", caption: "Fig. 1" }], "n");
+    await applyOp(t, op({ after: "end", html }));
+    const tail = blocks().slice(-3);
+    expect(tail.map((b: AnyBlock) => b.type)).toEqual(["paragraph", "image", "checkpoint"]);
+    expect(tail[1].props.url).toBe("https://x.test/f.png");
   });
 });

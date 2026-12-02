@@ -7,7 +7,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { BlockEditorHandle } from "@/components/editor/BlockEditor";
 import { compactBlockHtml } from "@/components/editor/editorAI";
 import {
-  GUIDE, aiSnapshot, answersUnder, bindUnits, guideStep, isUntouchedSection, isUntouchedSkeleton, readDraftUnits, unitsApi,
+  GUIDE, aiSnapshot, answersUnder, bindUnits, isUntouchedSection, isUntouchedSkeleton, readDraftUnits, unitsApi,
   type CheckResult, type FillOutcome, type Unit,
 } from "@/lib/units";
 
@@ -27,11 +27,9 @@ export interface NoteUnits {
   /** Write one unit again; it replaces the unit and waits for Keep / Back. */
   redo: (key: string, note: string) => Promise<void>;
   keep: (key: string) => Promise<void>;
-  /** A guide, part by part: write the first chapter not written yet, given the
-   *  chapters before it as the student approved them. → its key, or null. */
-  writeNext: () => Promise<string | null>;
-  /** A guide chapter read and approved: it and its sections are marked checked. */
-  validate: (key: string) => Promise<void>;
+  /** A rewrite the chat made: nothing to click on its mark; the version before it is
+   *  still kept (the chat's "put it back"). */
+  settle: (key: string) => Promise<void>;
   backToOld: (key: string) => Promise<void>;
   /** The keys being written again right now. */
   busy: Set<string>;
@@ -293,25 +291,14 @@ export function useNoteUnits(noteId: string,
     }
   };
 
-  const writeNext = useCallback(async () => {
-    const next = guideStep(unitsRef.current).next;
-    if (!next) return null;
-    await redo(next.key, "");
-    return next.key;
-  }, [redo]);
-
-  const validate = useCallback(async (key: string) => {
-    const keys = unitsRef.current.filter((u) => (u.key === key || u.parent_key === key)
-      && u.state !== "planned").map((u) => u.key);
-    oldVersions.current.delete(key);
-    put(unitsRef.current.map((u) => keys.includes(u.key)
-      ? { ...u, state: "checked", problems: [], pending: false } : u));
-    await Promise.all(keys.map((k) => unitsApi.patch(noteId, k, { state: "checked", pending: false })
-      .catch(() => {})));
-  }, [noteId]);
-
   const keep = useCallback(async (key: string) => {
     oldVersions.current.delete(key);
+    put(unitsRef.current.map((u) => u.key === key ? { ...u, pending: false } : u));
+    await unitsApi.patch(noteId, key, { pending: false }).catch(() => {});
+  }, [noteId]);
+
+  const settle = useCallback(async (key: string) => {
+    if (!unitsRef.current.find((u) => u.key === key)?.pending) return;
     put(unitsRef.current.map((u) => u.key === key ? { ...u, pending: false } : u));
     await unitsApi.patch(noteId, key, { pending: false }).catch(() => {});
   }, [noteId]);
@@ -320,6 +307,8 @@ export function useNoteUnits(noteId: string,
     const ed = editorRef.current;
     const old = oldVersions.current.get(key);
     const now = blockOf(key);
+    if (!ed) throw new Error("The note isn't open.");
+    if (!now) throw new Error("That part is no longer in the note.");
     if (ed && now && unitsRef.current.find((u) => u.key === key)?.skill === GUIDE) {
       await backSection(key);
     } else if (ed && old?.block && now) {
@@ -433,7 +422,7 @@ export function useNoteUnits(noteId: string,
     oldBoxes.current.delete(newId);
   }, [editorRef]);
 
-  return { units, refresh, collect, bindApplied, fill, setChecked, redo, keep, writeNext, validate,
+  return { units, refresh, collect, bindApplied, fill, setChecked, redo, keep, settle,
     backToOld, busy,
     check, checks, checking, writeSheet, writingSheet, refreshRule, ruleBack, refreshing };
 }

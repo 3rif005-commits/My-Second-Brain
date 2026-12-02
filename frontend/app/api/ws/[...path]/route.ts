@@ -3,6 +3,9 @@
 // Streams request bodies (multipart uploads) and response bodies (SSE) both ways.
 import { createClient } from "@/lib/supabase/server";
 
+// A chapter or an exercise takes a minute or two to write.
+export const maxDuration = 300;
+
 const ALLOWED_PREFIXES = [
   "sources",
   "notes",   // /notes/{id}/{sources,synthesis,synthesize,anchors,chat}

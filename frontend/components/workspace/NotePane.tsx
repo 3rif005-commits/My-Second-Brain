@@ -18,12 +18,17 @@ import { anchorRows, findLevelHeadings, readDraftAnchors, type DraftAnchor } fro
 import { markdownTableToBlock } from "@/lib/sourceInserts";
 import { hasContent, textBlocks } from "./sendBlocks";
 import { quotedPassages, type Passage } from "./viewers/passageMarks";
-import { SOLVE_EVENT, UNIT_RUN_EVENT, UNIT_RUN_STATE, UNIT_ADDED_EVENT, ADD_QUESTION_EVENT, unitsApi, setHasPlan, type UnitAdded, type AddQuestionDetail, type UnitRunDetail, type UnitRunState, checkSummary, needsOf, progress, solveAll, unitPassages, GUIDE, isGuidePlan, type FillOutcome, type SolveProgress } from "@/lib/units";
+import { UNIT_RUN_EVENT, UNIT_RUN_STATE, UNIT_ADDED_EVENT, ADD_QUESTION_EVENT, unitsApi, setHasPlan, type UnitAdded, type ChapterSkeleton, type AddQuestionDetail, type UnitRunDetail, type UnitRunState, checkSummary, needsOf, progress, solveAll, unitPassages, isGuidePlan, type FillOutcome, type SolveProgress } from "@/lib/units";
+import { askChat } from "@/lib/askChat";
+import { sendAck } from "@/lib/chatAck";
+import { placeSourceItems } from "@/lib/answerToHtml";
+import type { SourceInsert } from "@/lib/sourceInserts";
+import { compactBlockHtml } from "@/components/editor/editorAI";
 import { useNoteUnits, type UnitHooks } from "./useNoteUnits";
 import { createOrderedSave } from "@/lib/orderedSave";
 import {
-  applyOp, noteOutline, registerNoteOps, undoOp, NOTE_OP_EVENT,
-  type Applied, type NoteOpStateDetail, type OpState, type OpTarget,
+  applyOp, noteOutline, readBlocks, registerNoteOps, undoOp, NOTE_OP_EVENT,
+  type Applied, type NoteOp, type NoteOpStateDetail, type OpResult, type OpState, type OpTarget,
 } from "@/lib/noteOps";
 import { UnitMarks, UnitProgressLine, RuleMarks } from "./UnitMarks";
 
@@ -156,64 +161,48 @@ export function NotePane({
     const p = progress(liveUnits.units);
     return !!rev && rev.state !== "written" && p.total > 0 && p.written === p.total && !solving?.running;
   }, [units.units, liveUnits.units, solving]);
-  const writeSheet = useCallback(() => {
-    setCheckNote(null);
-    unitsRef.current.writeSheet()
-      .then(() => setCheckNote("Revision sheet written."))
-      .catch((e) => setCheckNote(e instanceof Error ? e.message : "The revision sheet could not be written."));
-  }, []);
-  // A run that wrote the last missing answers (Solve the rest after a second map)
-  // does not write the sheet itself — only a run that writes every exercise does.
-  // Once it ends with every answer written and no sheet, the note writes it.
-  const ranSolve = useRef(false);
-  const runWroteSheet = useRef(false);
-  useEffect(() => {
-    if (solving?.running) {
-      ranSolve.current = true;
-      if (solving.finishing) runWroteSheet.current = true;   // that run writes it itself
-      return;
-    }
-    if (!ranSolve.current) return;
-    if (!runWroteSheet.current && sheetMissing) writeSheet();
-    ranSolve.current = false;
-    runWroteSheet.current = false;
-  }, [solving?.running, solving?.finishing, sheetMissing, writeSheet]);
-  const checkAll = useCallback(() => {
-    setCheckNote(null);
-    unitsRef.current.check("")
-      .then((results) => setCheckNote(`AI check: ${checkSummary(results)}`))
-      .catch((e) => setCheckNote(e instanceof Error ? e.message : "The check failed."));
-  }, []);
   const solvingRef = useRef(false);
-  const solveHere = useCallback(() => {
-    if (solvingRef.current) return;              // one run at a time
+  /** Everything left, each part as it lands → what could not be written, and what was
+   *  left alone because it was edited. Throws when nothing could be. */
+  const solveHere = useCallback(async (tell: (progress: string) => void = () => {}) => {
+    if (solvingRef.current) throw new Error("It is already being written.");
     solvingRef.current = true;
-    setSolving({ running: true, total: 0, done: 0, errors: [], edited: [] });
+    let last: SolveProgress = { running: true, total: 0, done: 0, errors: [], edited: [] };
+    setSolving(last);
     // What each part must show, as its "Needs:" line says now: the student
     // may have added "K-map F2" or removed "circuit" before solving.
     const needs: Record<string, string[]> = {};
     for (const u of unitsRef.current.units) {
-      if (u.skill === GUIDE) continue;          // a guide's needs are its coverage notes
       const block = u.block_id ? editorRef.current?.getBlock(u.block_id) : undefined;
       if (!block) continue;
       const line = needsOf(block);
       if (line) needs[u.key] = line;
       else if (u.needs?.length) needs[u.key] = [];
     }
-    void solveAll(note.id, (fn) => setSolving((s) => (s ? fn(s) : s)), needs)
-      .finally(() => { solvingRef.current = false; void unitsRef.current.refresh(); });
+    try {
+      await solveAll(note.id, (fn) => {
+        last = fn(last);
+        setSolving(last);
+        tell(last.finishing ? "the revision sheet" : `${last.done} of ${last.total || "…"}`);
+      }, needs);
+      await unitsRef.current.refresh();
+      // A run that wrote the last missing answers does not write the sheet itself.
+      const rev = unitsRef.current.units.find((u) => u.key === "revision");
+      const p = progress(unitsRef.current.units);
+      if (rev && rev.state !== "written" && p.total > 0 && p.written === p.total) {
+        tell("the revision sheet");
+        await unitsRef.current.writeSheet().catch((e) => {
+          last = { ...last, errors: [...last.errors, `Revision sheet: ${e instanceof Error ? e.message : "not written"}`] };
+        });
+      }
+    } finally {
+      solvingRef.current = false;
+      setSolving({ ...last, running: false });
+    }
+    if (last.errors.length && !last.done) throw new Error(last.errors.join(" · "));
+    return { written: last.done, ...(last.errors.length ? { not_written: last.errors } : {}),
+             ...(last.edited.length ? { left_alone_edited_by_the_student: last.edited } : {}) };
   }, [note.id]);
-  useEffect(() => {
-    const on = (e: Event) => {
-      const d = (e as CustomEvent<{ noteId: string; mode?: "all" | "next" }>).detail;
-      if (d?.noteId !== note.id) return;
-      // A guide, part by part: chapter 1 only; Validate in the note writes the next.
-      if (d.mode === "next") void unitsRef.current.writeNext().catch(() => {});
-      else solveHere();
-    };
-    window.addEventListener(SOLVE_EVENT, on);
-    return () => window.removeEventListener(SOLVE_EVENT, on);
-  }, [note.id, solveHere]);
   // The page's title heads the pane, as it heads the note page: without it the
   // pane opened on bare text (or nothing) and you couldn't tell which note it was.
   const [title, setTitle] = useState(note.title);
@@ -480,11 +469,32 @@ export function NotePane({
     unitsRef.current.bindApplied(landed);
     if (landed[0]?.id) ed.scrollToBlock(landed[0].id);
   }, []);
+  /** A guide chapter's heading, put back where it belongs: after the whole section of the
+   *  nearest chapter before it, or before the next one. */
+  const insertChapter = useCallback(async (sk: ChapterSkeleton) => {
+    const ed = editorRef.current;
+    if (!ed) throw new Error("The note isn't open.");
+    const blockOf = (key: string) => {
+      const b = unitsRef.current.units.find((x) => x.key === key)?.block_id;
+      return b ? ed.getBlock(b) : undefined;
+    };
+    unitsRef.current.collect(sk.html);
+    const prev = sk.after.map(blockOf).find(Boolean);
+    const next = sk.before.map(blockOf).find(Boolean);
+    let landed: AnyBlock[] = [];
+    if (prev) {
+      const section = ed.sectionBlocks(prev.id);
+      landed = await ed.insertHtmlAfter((section[section.length - 1] ?? prev).id, sk.html);
+    } else if (next) landed = await ed.insertHtmlBefore(next.id, sk.html);
+    else landed = await ed.insertHtmlAtEnd(sk.html);
+    if (!landed.length) throw new Error("Its heading could not be put back in the note.");
+    unitsRef.current.bindApplied(landed);
+  }, []);
   useEffect(() => {
     const onAdded = (e: Event) => {
       const d = (e as CustomEvent<UnitAdded & { noteId: string }>).detail;
       if (!d || d.noteId !== note.id) return;
-      insertUnit(d).then(() => setCheckNote(`Added ${d.title} — Solve it from its mark.`))
+      insertUnit(d).then(() => setCheckNote(`Added ${d.title}.`))
         .catch((err) => setCheckNote(err instanceof Error ? err.message : "It could not be added."));
     };
     const onAsk = (e: Event) => {
@@ -492,7 +502,7 @@ export function NotePane({
       if (!d || d.noteId !== note.id) return;
       setCheckNote("Adding it to the plan…");
       unitsApi.addQuestion(note.id, d.text, d.page)
-        .then(async (u) => { await insertUnit(u); setCheckNote(`Added ${u.title} — Solve it from its mark.`); })
+        .then(async (u) => { await insertUnit(u); setCheckNote(`Added ${u.title}.`); askChat(`Solve ${u.title}.`, { draft: true }); })
         .catch((err) => setCheckNote(err instanceof Error ? err.message : "It could not be added."));
     };
     window.addEventListener(UNIT_ADDED_EVENT, onAdded);
@@ -503,93 +513,182 @@ export function NotePane({
     };
   }, [note.id, insertUnit]);
 
-  // ── a worksheet part the chat handed to this note (worksheet.solve) ──
-  // Written by the same path as the part's own Solve / Redo: the worksheet
-  // solver, its checks and repair pass, and Keep / Back to old for a rewrite.
+  // ── a part the chat handed to this note (guide.write, worksheet.solve…) ──
+  // Written by the note's own writer (the guide's or the worksheet's, with its checks);
+  // then the note says how it went, to the chat and, with the ticket, to the AI.
+  const outlineNow = useCallback(() => noteOutline(editorRef.current?.getDocument() ?? []), []);
+  /** A part whose heading left the note goes back in its place first (a job's skeleton
+   *  may also still be landing: wait for it, briefly). */
+  const partReady = useCallback(async (key: string) => {
+    const inNote = () => {
+      const u = unitsRef.current.units.find((x) => x.key === key);
+      return !!u?.block_id && !!editorRef.current?.getBlock(u.block_id);
+    };
+    for (let i = 0; i < 8; i++) {
+      if (inNote()) return;
+      if (i % 2 === 0) await unitsRef.current.refresh().catch(() => {});
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    const sk = await unitsApi.skeleton(note.id, key);
+    if ("guide" in sk && sk.guide) await insertChapter(sk);
+    else await insertUnit(sk as UnitAdded);
+    for (let i = 0; i < 20 && !inNote(); i++) await new Promise((r) => setTimeout(r, 300));
+    if (!inNote()) throw new Error("Its heading could not be put back in the note.");
+  }, [note.id, insertUnit, insertChapter]);
+
   useEffect(() => {
     const on = (e: Event) => {
       const d = (e as CustomEvent<UnitRunDetail>).detail;
       if (!d || d.noteId !== note.id) return;
-      const say = (state: UnitRunState["state"], error?: string) =>
-        window.dispatchEvent(new CustomEvent<UnitRunState>(UNIT_RUN_STATE, { detail: { id: d.id, state, error } }));
-      say("writing");
-      // A part the job added this same turn: its skeleton may still be landing in the
-      // note (the card puts it in as the chat goes on). Wait for it, briefly.
-      const ready = async () => {
-        // A part whose heading left the note (live 2026-11-30: Exercise 01 (d), (e)):
-        // its skeleton goes back in its place first, then it is written as usual.
-        const known = unitsRef.current.units.find((x) => x.key === d.key);
-        if (known?.block_id && !editorRef.current?.getBlock(known.block_id)) {
-          await insertUnit(await unitsApi.skeleton(note.id, d.key));
-        }
-        for (let i = 0; i < 40; i++) {
-          const u = unitsRef.current.units.find((x) => x.key === d.key);
-          if (u?.block_id && editorRef.current?.getBlock(u.block_id)) return;
-          if (i % 4 === 3) await unitsRef.current.refresh().catch(() => {});
-          await new Promise((r) => setTimeout(r, 500));
-        }
+      const say = (state: UnitRunState["state"], more: Partial<UnitRunState> = {}) =>
+        window.dispatchEvent(new CustomEvent<UnitRunState>(UNIT_RUN_STATE, { detail: { id: d.id, state, ...more } }));
+      const api = () => unitsRef.current;
+      const write = async (key: string, what: string) => {
+        await partReady(key);
+        applyingRef.current = true;                 // the AI's writing, not the student's typing
+        try { await api().redo(key, what); await api().settle(key); }
+        finally { setTimeout(() => { applyingRef.current = false; }, 400); }
+        userEditedRef.current = true;               // a later Insert appends, never replaces this
       };
-      ready().then(() => unitsRef.current.redo(d.key, d.note))
-        .then(() => say("done"))
-        .catch((err) => say("failed", err instanceof Error ? err.message : "It could not be written."));
+      const run = async (): Promise<Record<string, unknown> | undefined> => {
+        if (!editorRef.current) throw new Error("The note isn't open.");
+        if (!api().units.length) await api().refresh();
+        if (d.action === "restore") {
+          await api().backToOld(d.key);
+          return undefined;
+        }
+        if (d.action === "check") {
+          const results = await api().check(d.key === "*" ? "" : d.key);
+          say("writing", { said: checkSummary(results) });
+          return { summary: checkSummary(results), results: results.slice(0, 30).map((r) => ({
+            part: api().units.find((u) => u.key === r.key)?.title ?? r.key, verdict: r.verdict,
+            ...(r.verdict === "differ" ? { second_solve: r.blind, in_the_note: r.note, why: r.why } : {}) })) };
+        }
+        if (d.action === "sheet") { await api().writeSheet(); return undefined; }
+        if (d.action === "all" && isGuidePlan(api().units)) {
+          // One chapter after the other: each builds on the ones before it, and one
+          // that fails does not stop the rest from being reported.
+          const left = api().units.filter((u) => u.kind === "chapter" && u.parent_key === "" && u.state === "planned")
+            .sort((a, b) => a.position - b.position);
+          const failed: string[] = [];
+          for (const [i, u] of left.entries()) {
+            say("writing", { progress: `${i + 1} of ${left.length}: ${u.title}` });
+            try { await write(u.key, d.note); }
+            catch (err) { failed.push(`${u.title}: ${err instanceof Error ? err.message : "not written"}`); }
+            if (failed.length > 1) break;             // the writer is down: don't ask it ten times
+          }
+          if (failed.length && failed.length >= Math.min(left.length, 2)) throw new Error(failed.join(" · "));
+          return { written: left.length - failed.length, ...(failed.length ? { not_written: failed } : {}) };
+        }
+        if (d.action === "all") return await solveHere((progress) => say("writing", { progress }));
+        await write(d.key, d.note);
+        return undefined;
+      };
+      say("writing");
+      run().then((data) => {
+        say("done", data?.summary ? { said: String(data.summary) } : data?.not_written
+          ? { said: `not written: ${(data.not_written as string[]).join(" · ")}` } : {});
+        void sendAck(note.id, d.ack, { ok: true, outline: outlineNow(), data });
+      }).catch((err) => {
+        const error = err instanceof Error ? err.message : "It could not be written.";
+        say("failed", { error });
+        void sendAck(note.id, d.ack, { ok: false, error, outline: outlineNow() });
+      });
     };
     window.addEventListener(UNIT_RUN_EVENT, on);
     return () => window.removeEventListener(UNIT_RUN_EVENT, on);
-  }, [note.id]);
+  }, [note.id, partReady, solveHere, outlineNow]);
 
   // ── the chat's changes to this note (lib/noteOps.ts) ──
-  // Applied here, in the open editor, as proposals: tinted until kept or undone.
+  // Applied here, in the open editor; the chat is told what happened (lib/chatAck.ts).
+  // New blocks are tinted until the student goes on; each change can be undone.
   const appliedOps = useRef<Map<string, Applied>>(new Map());
+  const keptOps = useRef<Set<string>>(new Set());
+  const sourceItems = useRef<Map<string, SourceInsert>>(new Map());
   const [pendingIds, setPendingIds] = useState<string[]>([]);
   useEffect(() => {
     const announce = (opId: string, state: OpState, error?: string) =>
       window.dispatchEvent(new CustomEvent<NoteOpStateDetail>(NOTE_OP_EVENT,
         { detail: { opId, noteId: note.id, state, error } }));
-    const tinted = () => setPendingIds([...appliedOps.current.values()].flatMap((a) =>
-      a.landed.length ? a.landed : []));
+    const tinted = () => setPendingIds([...appliedOps.current].flatMap(([id, a]) =>
+      keptOps.current.has(id) ? [] : a.landed));
     const target = () => editorRef.current as unknown as OpTarget | null;
-    return registerNoteOps(note.id, {
-      outline: () => noteOutline(editorRef.current?.getDocument() ?? []),
-      apply: async (op) => {
-        const t = target();
-        if (!t) { announce(op.id, "failed", "The note isn't open."); return; }
-        applyingRef.current = true;                 // the AI's writing, not the student's typing
-        try {
-          const a = await applyOp(t, op);
-          appliedOps.current.set(op.id, a);
-          userEditedRef.current = true;             // a later Insert appends, never replaces this
-          tinted();
-          if (a.landed[0]) editorRef.current?.scrollToBlock(a.landed[0]);
-          announce(op.id, "applied");
-        } catch (e) {
-          announce(op.id, "failed", e instanceof Error ? e.message : "It could not be applied.");
-        } finally {
-          setTimeout(() => { applyingRef.current = false; }, 400);
+    /** One change taken back; throws when it can't be. */
+    const takeBack = (opId: string) => {
+      const a = appliedOps.current.get(opId);
+      const t = target();
+      if (!a || !t) throw new Error("Nothing to undo here any more — use Ctrl+Z in the note.");
+      undoOp(t, a);
+      appliedOps.current.delete(opId);
+      keptOps.current.delete(opId);
+      tinted();
+      announce(opId, "undone");
+      return a.op.summary;
+    };
+    const run = async (op: NoteOp): Promise<OpResult> => {
+      const t = target();
+      const ed = editorRef.current;
+      if (!t || !ed) return { ok: false, error: "The note isn't open." };
+      if (op.action === "read") {
+        return { ok: true, html: compactBlockHtml(await ed.blocksHtml(readBlocks(t, op))) };
+      }
+      if (op.action === "undo") {
+        const order = [...appliedOps.current.keys()].reverse().slice(0, op.steps ?? 1);
+        if (!order.length) return { ok: false, error: "there is no change of yours left to take back "
+          + "since this page was opened (the student can use Ctrl+Z, or the page's version history)" };
+        const back: string[] = [];
+        for (const id of order) {
+          try { back.push(takeBack(id)); }
+          catch (e) {
+            const error = e instanceof Error ? e.message : "it could not be undone";
+            if (!back.length) return { ok: false, error };
+            return { ok: true, data: { taken_back: back, not_taken_back: error } };
+          }
         }
+        return { ok: true, data: { taken_back: back } };
+      }
+      for (const r of (op.inserts ?? []) as SourceInsert[]) sourceItems.current.set(r.token, r);
+      const html = op.html?.includes("[[src:")
+        ? placeSourceItems(op.html, [...sourceItems.current.values()], note.id) : op.html;
+      const a = await applyOp(t, { ...op, html });
+      // The editor has the last word: what landed must be there.
+      const landed = a.landed.filter((id) => t.getBlock(id));
+      if (op.action !== "delete" && !landed.length) return { ok: false, error: "the editor did not take it" };
+      appliedOps.current.set(op.id, a);
+      userEditedRef.current = true;             // a later Insert appends, never replaces this
+      tinted();
+      if (landed[0]) ed.scrollToBlock(landed[0]);
+      return { ok: true, landed };
+    };
+    return registerNoteOps(note.id, {
+      outline: outlineNow,
+      apply: async (op) => {
+        applyingRef.current = true;                 // the AI's writing, not the student's typing
+        let r: OpResult;
+        try { r = await run(op); }
+        catch (e) { r = { ok: false, error: e instanceof Error ? e.message : "It could not be applied." }; }
+        finally { setTimeout(() => { applyingRef.current = false; }, 400); }
+        if (op.action !== "read" && op.action !== "undo") announce(op.id, r.ok ? "applied" : "failed", r.error);
+        void sendAck(note.id, op.ack, { ...r, ...(op.action === "read" ? {} : { outline: outlineNow() }) });
+        return r;
       },
       keep: (opId) => {
-        appliedOps.current.delete(opId);
+        keptOps.current.add(opId);
         tinted();
         announce(opId, "kept");
       },
+      keepAll: () => {
+        for (const id of appliedOps.current.keys()) keptOps.current.add(id);
+        tinted();
+      },
       undo: (opId) => {
-        const a = appliedOps.current.get(opId);
-        const t = target();
-        if (!a || !t) { announce(opId, "failed", "Nothing to undo — use Ctrl+Z in the note."); return; }
         applyingRef.current = true;
-        try {
-          undoOp(t, a);
-          appliedOps.current.delete(opId);
-          tinted();
-          announce(opId, "undone");
-        } catch (e) {
-          announce(opId, "failed", e instanceof Error ? e.message : "It could not be undone.");
-        } finally {
-          setTimeout(() => { applyingRef.current = false; }, 400);
-        }
+        try { takeBack(opId); }
+        catch (e) { announce(opId, "failed", e instanceof Error ? e.message : "It could not be undone."); }
+        finally { setTimeout(() => { applyingRef.current = false; }, 400); }
       },
     });
-  }, [note.id]);
+  }, [note.id, outlineNow]);
 
   const handleBlocksApplied = useCallback((blocks: AnyBlock[]) => {
     registerAnchors(blocks, "replace");
@@ -753,10 +852,8 @@ export function NotePane({
             onChange={(e) => { setTitle(e.target.value); saveTitle(e.target.value); }}
             onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); focusEditor(); } }}
           />
-          <UnitProgressLine units={liveUnits.units} guide={isGuidePlan(units.units)} solving={solving} onSolve={solveHere}
-            step={{ busy: units.busy, onWriteNext: units.writeNext, onValidate: units.validate }}
-            onCheckAll={checkAll} checkingAll={units.checking.has("")} checkNote={checkNote}
-            sheetMissing={sheetMissing} onWriteSheet={writeSheet} writingSheet={units.writingSheet} onNext={(u) => {
+          <UnitProgressLine units={liveUnits.units} guide={isGuidePlan(units.units)} solving={solving}
+            busy={units.busy} note={checkNote} sheetMissing={sheetMissing} onGo={(u) => {
             if (u.block_id) editorRef.current?.scrollToBlock(u.block_id);
             setOpenUnit(u.key);
           }} />

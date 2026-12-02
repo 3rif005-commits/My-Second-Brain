@@ -20,8 +20,10 @@ their own place and neither caller should have to know where.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import weakref
 from typing import Any, AsyncIterator
 
 import httpx
@@ -34,12 +36,51 @@ from services.ai.client import (
 from services.ai.providers import Provider
 from services import privacy
 
-_TIMEOUT = 300
-#: A gateway that drops a new connection (AI Grid, live 2026-11-28) hung for the
-#: kernel's ~2 min SYN retries before failing. Give up on a connect in 15 s and
-#: try again: a dropped connection usually goes through on the next attempt.
-_CONNECT_TIMEOUT = 15
-_CONNECT_RETRIES = 2
+#: Between two pieces of an answer. A thinking model can be quiet for a minute;
+#: past this the connection is dead (live: turns that hung until the proxy cut them).
+_READ_TIMEOUT = 150
+#: A gateway that drops a new connection (AI Grid, live 2026-11-28, 2026-12-02): give
+#: up on one connect fast. The retries are the engine's (it says so in the chat);
+#: hidden ones here made 45 s of silence.
+_CONNECT_TIMEOUT = 9
+
+
+def failure_reason(e: BaseException) -> str:
+    """Why a model call failed, in words. httpx's timeouts have EMPTY text: the chat
+    showed an error with nothing in it, so nothing at all (live 2026-12-02)."""
+    if isinstance(e, httpx.ConnectTimeout):
+        return "the connection timed out"
+    if isinstance(e, httpx.ConnectError):
+        return "could not connect to it"
+    if isinstance(e, httpx.ReadTimeout):
+        return "it stopped answering"
+    if isinstance(e, (httpx.RemoteProtocolError, httpx.ReadError)):
+        return "the connection was cut"
+    return str(e).strip() or type(e).__name__
+
+
+def transient(e: BaseException) -> bool:
+    """Worth trying again: the network, a rate limit, the server's own fault."""
+    if isinstance(e, (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)):
+        return True
+    m = re.search(r"\b(?:error|status)[ :]+(\d{3})\b", str(e), re.I)
+    return bool(m) and (m.group(1) in ("408", "409", "429") or m.group(1).startswith("5"))
+
+
+# One connection pool per event loop: a turn of ten rounds opened ten connections,
+# and each new one could be the one the gateway drops.
+_clients: "weakref.WeakKeyDictionary[Any, httpx.AsyncClient]" = weakref.WeakKeyDictionary()
+
+
+def _client() -> httpx.AsyncClient:
+    loop = asyncio.get_running_loop()
+    c = _clients.get(loop)
+    if c is None or getattr(c, "is_closed", False):
+        c = httpx.AsyncClient(
+            timeout=httpx.Timeout(_READ_TIMEOUT, connect=_CONNECT_TIMEOUT),
+            limits=httpx.Limits(keepalive_expiry=45))
+        _clients[loop] = c
+    return c
 
 ANTHROPIC_DIALECT = {"anthropic"}
 
@@ -285,7 +326,8 @@ def openrouter_cache_marks(model: str, msgs: list[dict]) -> list[dict]:
 
 async def _stream_anthropic(client: httpx.AsyncClient, p: Provider,
                             messages: list[dict], tools: list[dict],
-                            max_tokens: int) -> AsyncIterator[dict[str, Any]]:
+                            max_tokens: int, force_tool: bool = False
+                            ) -> AsyncIterator[dict[str, Any]]:
     names = anthropic_tool_names([_tool_name(t) for t in tools])
     back = {wire: ours for ours, wire in names.items()}
     system, msgs = history_to_anthropic(messages, names)
@@ -297,6 +339,8 @@ async def _stream_anthropic(client: httpx.AsyncClient, p: Provider,
         payload["system"] = system
     if tools:
         payload["tools"] = tools_to_anthropic(tools, names)
+        if force_tool:
+            payload["tool_choice"] = {"type": "any"}
 
     # tool_use arguments arrive as partial JSON fragments keyed by block index
     open_blocks: dict[int, dict] = {}
@@ -382,7 +426,8 @@ def _stop_reason(raw: str | None) -> str:
 
 async def _stream_openai(client: httpx.AsyncClient, url: str, headers: dict,
                          model: str, messages: list[dict], tools: list[dict],
-                         max_tokens: int, think: bool | None = None) -> AsyncIterator[dict[str, Any]]:
+                         max_tokens: int, think: bool | None = None,
+                         force_tool: bool = False) -> AsyncIterator[dict[str, Any]]:
     history = _openai_history(messages)
     if "openrouter.ai" in url and _cache_on():
         history = openrouter_cache_marks(model, history)
@@ -390,6 +435,8 @@ async def _stream_openai(client: httpx.AsyncClient, url: str, headers: dict,
                                "max_tokens": max_tokens, "stream": True}
     if tools:
         payload["tools"] = [_openai_tool(t) for t in tools]
+        if force_tool:
+            payload["tool_choice"] = "required"
     from services import nebius                     # HACKATHON-NEBIUS
     payload.update(nebius.chat_extras(url, max_tokens))
     from services.ai import thinking
@@ -470,27 +517,27 @@ def _openai_history(messages: list[dict]) -> list[dict]:
 async def stream_agent(p: Provider, messages: list[dict],
                        tools: list[dict] | None = None,
                        max_tokens: int = 2048,
-                       think: bool | None = None) -> AsyncIterator[dict[str, Any]]:
-    """One model turn for the agent loop, as provider-agnostic events."""
+                       think: bool | None = None,
+                       force_tool: bool = False) -> AsyncIterator[dict[str, Any]]:
+    """One model turn for the agent loop, as provider-agnostic events.
+    `force_tool`: the model must call a tool (it said it acted and did not)."""
     privacy.check_provider(p)
-    async with httpx.AsyncClient(
-            timeout=httpx.Timeout(_TIMEOUT, connect=_CONNECT_TIMEOUT),
-            transport=httpx.AsyncHTTPTransport(retries=_CONNECT_RETRIES)) as client:
-        if p.provider == "anthropic":
-            async for ev in _stream_anthropic(client, p, messages, tools or [],
-                                              max_tokens):
-                yield ev
-            return
-
-        if p.provider == "local":
-            ep = _local_endpoint()
-            url, headers, model = ep["url"], ep["headers"], ep["model"]
-        else:
-            url = _openai_url(p)
-            headers = {"Authorization": f"Bearer {p.api_key}",
-                       "Content-Type": "application/json"}
-            model = p.model
-
-        async for ev in _stream_openai(client, url, headers, model, messages,
-                                       tools or [], max_tokens, think):
+    client = _client()
+    if p.provider == "anthropic":
+        async for ev in _stream_anthropic(client, p, messages, tools or [],
+                                          max_tokens, force_tool):
             yield ev
+        return
+
+    if p.provider == "local":
+        ep = _local_endpoint()
+        url, headers, model = ep["url"], ep["headers"], ep["model"]
+    else:
+        url = _openai_url(p)
+        headers = {"Authorization": f"Bearer {p.api_key}",
+                   "Content-Type": "application/json"}
+        model = p.model
+
+    async for ev in _stream_openai(client, url, headers, model, messages,
+                                   tools or [], max_tokens, think, force_tool):
+        yield ev

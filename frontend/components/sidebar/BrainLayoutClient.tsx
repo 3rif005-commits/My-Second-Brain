@@ -1,5 +1,7 @@
 "use client";
 
+import { ASK_CHAT_EVENT, type AskChatDetail } from "@/lib/askChat";
+import type { PanelPrefill } from "@/components/ai/Chat";
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { usePathname } from "next/navigation";
 import { Menu } from "lucide-react";
@@ -109,7 +111,7 @@ export function BrainLayoutClient({ children }: { children: React.ReactNode }) {
   inWorkspaceRef.current = inWorkspace;
   const [workspaceBinding, setWorkspaceBinding] = useState<Omit<WorkspaceBinding, "focusNonce"> | null>(null);
   const [focusNonce, setFocusNonce] = useState(0);
-  const [prefill, setPrefill] = useState<{ text: string; nonce: number } | null>(null);
+  const [prefill, setPrefill] = useState<PanelPrefill | null>(null);
 
   useEffect(() => {
     const stored = localStorage.getItem("sidebar-open");
@@ -266,6 +268,18 @@ export function BrainLayoutClient({ children }: { children: React.ReactNode }) {
     openAi();
     setPrefill({ text, nonce: Date.now() });
     setFocusNonce(Date.now());
+  }, [openAi]);
+  // The note's own steps are messages in the chat (lib/askChat.ts).
+  useEffect(() => {
+    const on = (e: Event) => {
+      const d = (e as CustomEvent<AskChatDetail>).detail;
+      if (!d?.text) return;
+      openAi();
+      setPrefill({ text: d.text, nonce: Date.now(), send: !d.draft, step: d.step });
+      if (d.draft) setFocusNonce(Date.now());
+    };
+    window.addEventListener(ASK_CHAT_EVENT, on);
+    return () => window.removeEventListener(ASK_CHAT_EVENT, on);
   }, [openAi]);
 
   function handleAiWidthChange(width: number) {

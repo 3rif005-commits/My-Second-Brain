@@ -14,8 +14,8 @@ describe("what a past reply really did, in the history", () => {
       noteOps: [{ id: "c1", state: "kept" }, { id: "c2", state: "undone" }],
       unitRuns: [{ id: "c3", state: "failed" }],
     });
-    expect(line).toBe("[App note, not the student: your previous reply did: Remove the heading “Exercise 03” — kept; "
-      + "Add a live block — undone by the student; Write Exercise 3 in the note (the note is writing it) — failed.]");
+    expect(line).toBe("[App note, not the student: your previous reply did: Remove the heading “Exercise 03”; "
+      + "Add a live block — undone since; Write Exercise 3 in the note (the note is writing it) — failed.]");
   });
 
   it("rides on the next user message, never on the reply itself", () => {
