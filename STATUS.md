@@ -14,7 +14,7 @@
 | 3 | **A real circuit block** (`docs/CIRCUIT_SCHEMATIC_BLOCK.md`): circuits as netlists the AI writes and a library draws (and can simulate and check). App-wide: worksheets, study guides, source capture, the editor. Today circuits are Mermaid gate diagrams | user asked to document it as a big feature (2026-11-24) |
 | 4 | Editor AI: one Revert (after Simplify) left stray letters in the paragraph ("foronr"); two later Simplify/Fix-spelling reverts restored the text exactly. Watch for it; if it recurs, check xl-ai's revert with large rewrites | couldn't reproduce |
 
-**The chat agent made reliable (2026-12-02, `docs/AGENT_RELIABILITY_DIAGNOSIS.md`, commits 7b2cd74e to 630155b6, deployed and live-checked):**
+**The chat agent made reliable (2026-12-02, `docs/AGENT_RELIABILITY_DIAGNOSIS.md`, commits 7b2cd74e to 62ca5944, deployed and live-checked):**
 everything happens in the chat; the note's Write / Validate / Solve buttons are gone, next steps are chips under the reply.
 The page answers every change, so the AI knows what really happened; failures are said in the reply with Try again; long work
 carries on by itself. Nine more weaknesses found by live tests are fixed (section 3 there). Still to do: re-read sources whose
