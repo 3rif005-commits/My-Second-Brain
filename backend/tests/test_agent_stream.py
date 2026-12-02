@@ -194,7 +194,8 @@ async def test_anthropic_tool_use_arrives_as_one_assembled_call(monkeypatch):
         anthropic_provider(), [{"role": "user", "content": "find bias"}], TOOLS)]
 
     assert events[0] == {"type": "text", "content": "Looking… "}
-    call = events[1]
+    assert events[1] == {"type": "tool_start", "name": "brain.search_brain"}
+    call = events[2]
     assert call["type"] == "tool_call" and call["id"] == "toolu_1"
     # sent under the wire name, handed back under ours: the engine dispatches
     # on "brain.search_brain" and would not recognise the wire form
@@ -251,8 +252,9 @@ async def test_the_openai_path_yields_the_same_event_shapes(monkeypatch):
         provider, [{"role": "user", "content": "find bias"}], TOOLS)]
 
     assert events[0] == {"type": "text", "content": "Looking… "}
-    assert events[1]["type"] == "tool_call"
-    assert json.loads(events[1]["arguments"]) == {"query": "bias"}
+    assert events[1] == {"type": "tool_start", "name": "brain.search_brain"}
+    assert events[2]["type"] == "tool_call"
+    assert json.loads(events[2]["arguments"]) == {"query": "bias"}
     # tools are wrapped the way chat-completions expects
     assert client.payload["tools"][0]["type"] == "function"
 

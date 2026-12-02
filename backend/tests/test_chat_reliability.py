@@ -449,3 +449,38 @@ def test_only_a_run_still_going_is_taken_up_when_carrying_on():
     ask = lambda do, n: engine._first_call(AgentRequest(query="x", messages=[], do=do, continues=n), turn(guide=True), None)  # noqa: E731
     assert ask(step, 1) and ask(fresh, 0)
     assert ask(step, 0) is None and ask(fresh, 1) is None
+
+
+# ── a job is run, not imitated; the open note is where it goes (live 2026-12-02) ──
+
+def test_a_jobs_instructions_are_not_handed_over_before_it_ran():
+    from types import SimpleNamespace as NS
+    job = engine.workspace_job_tool([{"skill": "study-guide", "description": "x"}])
+    guide = NS(name="study-guide")
+    told: set = set()
+    first = engine._job_not_by_hand(guide, [job], told, None, None)
+    assert "workspace.run_job" in first
+    assert engine._job_not_by_hand(guide, [job], told, None, None) == ""        # asked again: for its format
+    assert engine._job_not_by_hand(guide, [job], set(), object(), None) == ""   # the plan is there
+    assert engine._job_not_by_hand(guide, [], set(), None, None) == ""          # no job to run
+    assert engine._job_not_by_hand(NS(name="note-author"), [job], set(), None, None) == ""
+
+
+@pytest.mark.parametrize("words,asked", [
+    ("make me a study guide of this lecture", False),
+    ("write a summary of page 5", False),
+    ("add a note about the delay", True),
+    ("put it in a new note", True),
+    ("create a note called FPGA basics", True),
+    ("make this a separate page", True)])
+def test_another_note_only_when_asked_for(words, asked):
+    assert bool(engine._NEW_NOTE.search(words)) is asked
+
+
+@pytest.mark.asyncio
+async def test_a_new_note_nobody_asked_for_is_refused():
+    stream = _Scripted([call("c1", "brain.create_note", {"title": "Guide", "html": "<p>x</p>"}),
+                        say("I put nothing in a new note.")])
+    events, _ = await run(stream, [], user_text="make me a study guide of this lecture",
+                          tool_schemas=[{"name": "brain.create_note"}])
+    assert any(e["type"] == "tool_denied" and "open note" in e["reason"] for e in events)

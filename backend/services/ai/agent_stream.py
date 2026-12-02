@@ -392,6 +392,7 @@ async def _stream_anthropic(client: httpx.AsyncClient, p: Provider,
                         # the engine dispatches on OUR name, never the wire one
                         "name": back.get(block.get("name"), block.get("name")),
                         "args": ""}
+                    yield {"type": "tool_start", "name": open_blocks[data.get("index", 0)]["name"]}
 
             elif kind == "content_block_delta":
                 delta = data.get("delta") or {}
@@ -502,6 +503,8 @@ async def _stream_openai(client: httpx.AsyncClient, url: str, headers: dict,
                     slot["id"] = tc["id"]
                 fn = tc.get("function") or {}
                 if fn.get("name"):
+                    if not slot["name"]:
+                        yield {"type": "tool_start", "name": fn["name"]}
                     slot["name"] = fn["name"]
                 if fn.get("arguments"):
                     slot["args"] += fn["arguments"]

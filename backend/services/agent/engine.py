@@ -326,9 +326,10 @@ block at the end of the user's latest message.
   workspace.* source tools with `after`: it goes straight in. Never write image
   or file URLs yourself.
 - When the user asks for one of the JOBS (a study guide, flashcards, a
-  comparison…), call workspace.run_job. Do not run a job they did not ask for.
-- skill.load also reads a job's instructions (study-guide, solve-worksheet…): load
-  it to follow that job's format when you change the note by hand.
+  comparison…), call workspace.run_job at once: it reads the sources itself, with
+  its own writer. Never do a job by hand. Do not run a job they did not ask for.
+- What they ask for goes in THE OPEN NOTE. Another note (brain.create_note) only
+  when they ask for a new or separate note.
 - Answer in the user's language and in plain words. Be brief. If you don't know or
   can't see something, say so; never invent a cause or a result."""
 
@@ -352,9 +353,10 @@ def workspace_job_tool(jobs: list[dict]) -> dict:
     catalogue = "; ".join(f"{j['skill']}: {j.get('description', '')}" for j in jobs)
     return {
         "name": WORKSPACE_JOB_TOOL,
-        "description": ("Run one job over ALL of the open note's sources. The "
-                        "result is shown to the user as a card they can insert; "
-                        f"you get a one-line summary back. Jobs — {catalogue}"),
+        "description": ("Run one job over ALL of the open note's sources. study-guide and "
+                        "solve-worksheet put their plan in the note; the others show "
+                        "the user a card to insert. "
+                        f"You get a short summary back. Jobs — {catalogue}"),
         "parameters": {
             "type": "object",
             "properties": {
@@ -1197,6 +1199,11 @@ class _Round:
     thought_only: bool = False
 
 
+#: What the student reads while the model is still writing a call's content.
+_PREPARING = {"note.insert": "Preparing what goes in the note…", "note.replace": "Preparing the change…",
+              "note.insert_live": "Preparing the live block…", "brain.create_note": "Preparing the new note…"}
+
+
 async def _model_round(chain: list[Provider], messages: list[dict], tools: list[dict],
                        max_tokens: int, out: _Round, *, force: bool = False,
                        tag: str = "") -> AsyncIterator[dict[str, Any]]:
@@ -1221,6 +1228,10 @@ async def _model_round(chain: list[Provider], messages: list[dict], tools: list[
                     if ev["type"] == "text":
                         out.text += ev["content"]
                         yield _ev({"type": "text", "content": ev["content"]})
+                    elif ev["type"] == "tool_start":
+                        # A long change takes a minute to arrive: say what is coming.
+                        if ev["name"] in _PREPARING:
+                            yield _ev({"type": "status", "content": _PREPARING[ev["name"]]})
                     elif ev["type"] == "tool_call":
                         out.calls.append({"id": ev["id"], "name": ev["name"],
                                           "args_buf": ev["arguments"]})
@@ -1351,6 +1362,8 @@ async def _stream_loop(
     #: Asked twice on purpose: their result changes as the note does.
     repeatable = {"note.read", "note.undo", "guide.write", "guide.restore", "worksheet.solve",
                   "worksheet.restore", "worksheet.check"}
+    #: Jobs whose instructions were asked for and refused once (_job_not_by_hand).
+    jobs_told: set[str] = set()
     for round_index in range(MAX_TOOL_ROUNDS + 1):
         over = time.monotonic() - started > TURN_SECONDS
         last = limit_hit or over or round_index >= MAX_TOOL_ROUNDS
@@ -1561,6 +1574,10 @@ async def _stream_loop(
                     _answer(slot, f"No skill by that name. Available:\n{available}")
                     yield _ev({"type": "tool_denied", "id": slot["id"],
                                "tool": tool, "reason": "unknown skill"})
+                elif (why_not := _job_not_by_hand(skill, tool_schemas, jobs_told, guide, worksheet_turn)):
+                    _answer(slot, why_not)
+                    yield _ev({"type": "tool_result", "id": slot["id"], "data": {},
+                               "summary": f"{skill.name} is a job: it runs by itself"})
                 else:
                     # Known limitation: a skill's `tools` whitelist is applied
                     # when the request is built, so a skill loaded mid-turn
@@ -1665,6 +1682,15 @@ async def _stream_loop(
                                   "ready to insert into the note.")
                 record.did(slot["id"], tool, f"ran {result.get('title') or name}: {summarize_result(result)}")
                 yield _ev({"type": "result", **result})
+                continue
+
+            if workspace_note and note_turn is not None and tool == "brain.create_note" \
+                    and not _NEW_NOTE.search(user_text or ""):
+                _answer(slot, "Denied: the student did not ask for another note. What they ask for goes "
+                              "in the OPEN note (note.insert; a study guide or worksheet: "
+                              "workspace.run_job). Another note only when they say so.")
+                yield _ev({"type": "tool_denied", "id": slot["id"], "tool": tool,
+                           "reason": "it belongs in the open note, not in a new one"})
                 continue
 
             if workspace_note and tool in _OPEN_NOTE_WRITES \
@@ -2044,6 +2070,35 @@ async def _plan_rows(note_id: str | None, user_id: str) -> list[dict]:
         return []
 
 
+#: Jobs whose result is planned and written in the note by its own writer.
+_UNIT_JOBS = {"study-guide", "solve-worksheet"}
+
+
+def _job_not_by_hand(skill, tool_schemas: list[dict], told: set[str], guide, worksheet) -> str:
+    """Why a job's instructions are not handed over, or "". Live 2026-12-02: "make me a
+    study guide" loaded them, read the lecture three times, and 105 s later a hand-written
+    guide was in a NEW note. Asked for again (to copy the format), they are given."""
+    job = next((t for t in tool_schemas if t.get("name") == WORKSPACE_JOB_TOOL), None)
+    if job is None or skill.name in told or skill.name not in _UNIT_JOBS:
+        return ""
+    if skill.name not in job["parameters"]["properties"]["name"]["enum"]:
+        return ""
+    if (guide if skill.name == "study-guide" else worksheet) is not None:
+        return ""
+    told.add(skill.name)
+    return (f"Not needed: {skill.name} is a job with its own writer. Call {WORKSPACE_JOB_TOOL} with name "
+            f"\"{skill.name}\" now; it reads the sources and plans in the open note. Don't write it "
+            "yourself. (Only to copy its FORMAT into a small change by hand: load it again.)")
+
+
+#: The student asks for another note, in so many words.
+_NEW_NOTE = re.compile(
+    r"\b(?:new|another|separate|different|second|own)\b.{0,24}\b(?:note|page|document|file)s?\b"
+    r"|\b(?:create|make|open|add|start)\b.{0,16}\b(?:a|one|the)?\s*(?:note|page)\b"
+    r"|\bnotes?\b.{0,12}\b(?:called|named|titled)\b"
+    r"|\b(?:nouvelle|autre)\b.{0,16}\b(?:note|page)\b", re.I)
+
+
 def _skill_catalogue(registry: SkillRegistry, in_workspace: bool) -> str:
     """The skills the chat may load: its own, and beside a note the note's jobs (their
     format is what a hand-made change must follow)."""
@@ -2052,7 +2107,7 @@ def _skill_catalogue(registry: SkillRegistry, in_workspace: bool) -> str:
         own = {s.name for s in registry.for_surface("chat")}
         jobs = [s for s in registry.for_surface("workspace") if s.output and s.name not in own]
         if jobs:
-            out += "\n" + "\n".join(f"- {s.name}: {s.description} (one of this note's jobs)"
+            out += "\n" + "\n".join(f"- {s.name}: {s.description} (a JOB: workspace.run_job does it)"
                                     for s in sorted(jobs, key=lambda s: s.name))
     return out
 
