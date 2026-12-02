@@ -708,6 +708,8 @@ _CAPTION = {"type": "string", "description": "optional caption shown under it"}
 _AFTER = {"type": "string", "description": "put it in the open note at once, after this block (an id "
                                            "from the outline, or start / end). Leave out to only show "
                                            "it in your answer, or to use its token in note html"}
+_REPLACE = {"type": "string", "description": "instead of `after`: the id of a block of the open note "
+                                             "(a wrong or blank picture…) it takes the place of"}
 #: Tools whose result can go straight into the note.
 INSERTS = frozenset({"workspace.insert_quote", "workspace.insert_formula", "workspace.insert_table",
                      "workspace.insert_figure", "workspace.capture_frame", "workspace.capture_clip",
@@ -784,6 +786,7 @@ SCHEMAS: list[dict] = [
 for _t in SCHEMAS:
     if _t["name"] in INSERTS:
         _t["parameters"]["properties"]["after"] = _AFTER
+        _t["parameters"]["properties"]["replace"] = _REPLACE
 
 _RUN = {
     "workspace.list_sources": list_sources,

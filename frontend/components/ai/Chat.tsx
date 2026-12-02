@@ -506,6 +506,9 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
       watch = setTimeout(() => { silent = true; inner.abort(); }, SILENCE_MS);
     };
     try {
+      // The AI can't see the page: what it must know of the pictures, before it answers.
+      const open = opts.where ? noteOpsFor(opts.where.noteId) : undefined;
+      if (open) await Promise.race([open.look().catch(() => {}), new Promise((r) => setTimeout(r, 2000))]);
       const res = await fetch("/api/agent", {
         method: "POST",
         signal: inner.signal,

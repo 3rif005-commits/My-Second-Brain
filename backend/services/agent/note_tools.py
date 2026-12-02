@@ -214,9 +214,11 @@ everything happens through you, in this chat.
   write. Read before you change how something looks, and before you explain what is wrong in
   the note. To make one part look like another, read the good one and copy its markup. In it
   <div data-keep="ab12cd34">…</div> stands for a block you can't write (a picture, a live
-  block, a source pill): leave it, or put it elsewhere, and that very block stays. A picture
-  that shows nothing is marked BLANK there, or DOES NOT LOAD: replace it with the right
-  figure of the source (workspace.find_elements, workspace.look_at), or delete it;
+  block, a source pill): leave it, or put it elsewhere, and that very block stays;
+- a picture of the note that shows nothing is marked "image BLANK" or "image DOES NOT LOAD" in
+  the outline; the others are fine, whatever the source's own crops look like. Put the right
+  figure in its place (workspace.find_elements, workspace.look_at, then workspace.insert_figure
+  with `replace`), or delete it when the source has none;
 - note.insert(after, html): new blocks right after a block, at that block's level
   ("start" / "end" for the ends of the note). After a nested section's heading = after the
   whole section; after a line inside a section = inside that section;
@@ -454,6 +456,8 @@ def _keep_special(turn: NoteTurn, bid: str, through: str | None, html: str) -> N
     first = turn.index(bid)
     last = turn.index(through) if through else first
     last += turn.under(last)
+    if not through and first == last and (TOKEN.search(html) or "data-sb-blocks" in html):
+        return                                      # one picture for another
     lost = [b for b in turn.outline[first:last + 1] if b.get("type") in KEPT_TYPES
             and not any(str(b.get("id")).startswith(k) for k in _KEEP_ID.findall(html))]
     if not lost:
@@ -543,6 +547,11 @@ TOKEN = re.compile(r"\[\[src:[0-9a-f]{6}\]\]")
 def _tokens(html: str, turn: NoteTurn) -> list[dict]:
     """The source items this html places: their records, for the page to build."""
     out = []
+    wrong = [t for t in re.findall(r"\[\[src:[^\]]{0,60}\]\]", html) if not TOKEN.fullmatch(t)]
+    if wrong:
+        raise NoteOpError(f"{wrong[0]} is not a token. A token comes from a source tool "
+                          "(workspace.insert_figure, insert_table, insert_quote, insert_formula), which can also "
+                          "put it in the note itself: `after` a block, or `replace` a block.")
     for tok in dict.fromkeys(TOKEN.findall(html)):
         if not turn.acks:
             raise NoteOpError("Put the [[src:…]] token in your reply, not in the note's html.")
@@ -661,13 +670,20 @@ def execute(tool: str, args: dict, turn: NoteTurn,
     return ({"proposed": what, "status": "shown to the student, who keeps or undoes it"}, op)
 
 
-def place_token(turn: NoteTurn, after: Any, record: dict) -> dict:
-    """A source tool called with `after`: its block goes into the note at once.
-    → the operation for the browser."""
+def place_token(turn: NoteTurn, after: Any, record: dict, *, replace: Any = None) -> dict:
+    """A source tool called with `after` (or `replace`, a block it takes the place of):
+    its block goes into the note at once. → the operation for the browser."""
+    thing = f"the {record.get('kind') or 'item'}" + (f" ({record['label']})" if record.get("label") else "")
+    if replace:
+        bid = turn.resolve(replace)
+        if turn.under(turn.index(bid)):
+            raise NoteOpError("`replace` takes one block, not a section.")
+        turn.placed.add(str(record["token"]))
+        return {"action": "replace", "target": bid, "html": f"<p>{record['token']}</p>", "inserts": [record],
+                "note_id": turn.note_id, "summary": f"Put {thing} in place of the {turn.label(bid)}"}
     where = turn.resolve(after, allow_ends=True)
     turn.placed.add(str(record["token"]))
-    what = _where(turn, where, f"add the {record.get('kind') or 'item'}"
-                  + (f" ({record['label']})" if record.get("label") else ""))
+    what = _where(turn, where, f"add {thing}")
     return {"action": "insert", "after": where, "html": f"<p>{record['token']}</p>",
             "inserts": [record], "note_id": turn.note_id, "summary": what[0].upper() + what[1:]}
 

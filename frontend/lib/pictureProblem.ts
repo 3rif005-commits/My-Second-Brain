@@ -3,12 +3,16 @@
 // that is one flat colour, or does not load, is said so in what it reads.
 
 const known = new Map<string, Promise<string>>();
+const verdicts = new Map<string, string>();
+
+/** What an earlier look found wrong ("" when nothing, or not looked at yet). */
+export const knownProblem = (url: string): string => verdicts.get(url) ?? "";
 
 /** "" when it shows something (or can't be told). */
 export function pictureProblem(url: string): Promise<string> {
   let p = known.get(url);
   if (!p) {
-    p = check(url).catch(() => "");
+    p = check(url).catch(() => "").then((v) => { verdicts.set(url, v); return v; });
     known.set(url, p);
     if (known.size > 300) known.delete(known.keys().next().value as string);
   }

@@ -7,6 +7,8 @@
 // blocks are tinted and what it replaced is kept, so the student can Keep it or
 // Undo just that change. Nothing else writes the open note, so there is one copy.
 
+import { knownProblem } from "./pictureProblem";
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyBlock = any;
 
@@ -86,6 +88,10 @@ function looks(b: AnyBlock): Partial<OutlineItem> {
   const out: Partial<OutlineItem> = {};
   if (b.type === "callout" && p.calloutType) out.kind = String(p.calloutType);
   if (b.type === "codeBlock" && p.language) out.kind = String(p.language);
+  if (b.type === "image" && p.url) {
+    const wrong = knownProblem(String(p.url));
+    if (wrong) out.kind = wrong.replace(/ \(.*/, "");
+  }
   if (b.type === "heading" && p.isToggleable) out.toggle = true;
   const color = [p.textColor, p.backgroundColor].filter((c) => c && c !== "default")[0]
     ?? (Array.isArray(b.content) && b.content.length
@@ -110,6 +116,19 @@ export function noteOutline(doc: AnyBlock[], cap = 2500): OutlineItem[] {
   };
   walk(doc, 0);
   return out;
+}
+
+/** The addresses of the note's pictures. */
+export function pictureUrls(doc: AnyBlock[]): string[] {
+  const out: string[] = [];
+  const walk = (blocks: AnyBlock[]) => {
+    for (const b of blocks ?? []) {
+      if (b.type === "image" && b.props?.url) out.push(String(b.props.url));
+      walk(b.children ?? []);
+    }
+  };
+  walk(doc);
+  return [...new Set(out)];
 }
 
 // ── applying and undoing ────────────────────────────────────────────────────
@@ -263,6 +282,8 @@ export function undoOp(t: OpTarget, a: Applied): void {
 
 export interface NoteOpsHandle {
   outline: () => OutlineItem[];
+  /** Look at the note's pictures (cached), so the outline can say which show nothing. */
+  look: () => Promise<void>;
   apply: (op: NoteOp) => Promise<OpResult>;
   keep: (opId: string) => void;
   undo: (opId: string) => void;

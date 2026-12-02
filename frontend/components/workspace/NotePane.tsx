@@ -29,7 +29,9 @@ import { createOrderedSave } from "@/lib/orderedSave";
 import {
   applyOp, noteOutline, readBlocks, registerNoteOps, undoOp, NOTE_OP_EVENT,
   type Applied, type NoteOp, type NoteOpStateDetail, type OpResult, type OpState, type OpTarget,
+  pictureUrls,
 } from "@/lib/noteOps";
+import { pictureProblem } from "@/lib/pictureProblem";
 import { UnitMarks, UnitProgressLine, RuleMarks } from "./UnitMarks";
 
 const BlockEditor = dynamic(
@@ -677,6 +679,9 @@ export function NotePane({
     };
     return registerNoteOps(note.id, {
       outline: outlineNow,
+      look: async () => {
+        await Promise.all(pictureUrls(editorRef.current?.getDocument() ?? []).slice(0, 80).map(pictureProblem));
+      },
       apply: async (op) => {
         applyingRef.current = true;                 // the AI's writing, not the student's typing
         let r: OpResult;

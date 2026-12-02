@@ -1933,9 +1933,10 @@ async def _stream_loop(
                         insert = result.pop("insert", None)
                         if insert and insert.get("token") and note_turn is not None:
                             note_turn.inserts[str(insert["token"])] = insert
-                            if note_turn.acks and args.get("after") not in (None, ""):
+                            if note_turn.acks and (args.get("after") or args.get("replace")):
                                 try:
-                                    note_op = note_tools.place_token(note_turn, args["after"], insert)
+                                    note_op = note_tools.place_token(
+                                        note_turn, args.get("after"), insert, replace=args.get("replace"))
                                 except note_tools.NoteOpError as e:
                                     result["not_placed"] = (f"It was NOT put in the note: {e} Place it "
                                                             f"with note.insert and <p>{insert['token']}</p>.")

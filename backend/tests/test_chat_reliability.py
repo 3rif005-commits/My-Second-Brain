@@ -484,3 +484,29 @@ async def test_a_new_note_nobody_asked_for_is_refused():
     events, _ = await run(stream, [], user_text="make me a study guide of this lecture",
                           tool_schemas=[{"name": "brain.create_note"}])
     assert any(e["type"] == "tool_denied" and "open note" in e["reason"] for e in events)
+
+
+# ── pictures: one for another, and no made-up tokens (live 2026-12-02) ──
+
+def test_a_figure_takes_a_blank_pictures_place():
+    t = _page()
+    op = note_tools.place_token(t, None, {"token": "[[src:abc123]]", "kind": "figure", "label": "p. 10"},
+                                replace="dddd4444")
+    assert op["action"] == "replace" and op["target"] == "dddd4444"
+    assert op["summary"].startswith("Put the figure (p. 10) in place of the image")
+    with pytest.raises(NoteOpError, match="one block"):
+        note_tools.place_token(t, None, {"token": "[[src:abc123]]"}, replace="bbbb2222")
+    t.inserts["[[src:abc123]]"] = {"token": "[[src:abc123]]"}
+    _, op = note_tools.execute("note.replace", {"id": "dddd4444", "html": "<p>[[src:abc123]]</p>"}, t)
+    assert op["inserts"]
+
+
+def test_a_made_up_token_is_refused():
+    with pytest.raises(NoteOpError, match="not a token"):
+        note_tools.execute("note.insert", {"after": "end",
+                                           "html": "<p>[[src:48f19fd2-53ac-48d9]]</p>"}, _page())
+
+
+def test_a_blank_picture_is_marked_in_the_outline():
+    t = NoteTurn("n", [{"id": "aaaa1111", "depth": 0, "type": "image", "kind": "BLANK", "text": "Slide 11"}], acks=True)
+    assert note_tools.render_outline(t) == "[aaaa1111] image BLANK: Slide 11"
