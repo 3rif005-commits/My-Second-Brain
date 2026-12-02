@@ -369,7 +369,7 @@ def test_a_dropped_connection_fails_fast_and_is_tried_again(monkeypatch):
         return [e async for e in stream_agent(_qwen(), [{"role": "user", "content": "q"}], None, 100)]
     asyncio.run(run())
     # Short, and no hidden retries: the engine tries again where the student can see it.
-    assert seen["timeout"].connect <= 10 and "transport" not in seen
+    assert seen["timeout"].connect <= 10 and seen["transport"]._pool._retries == 0
 
 
 def test_a_failed_call_always_has_a_reason():

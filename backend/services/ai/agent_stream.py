@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import traceback
 import weakref
 from typing import Any, AsyncIterator
 
@@ -33,6 +34,7 @@ from services.ai.client import (
     _ANTHROPIC_URL, _ANTHROPIC_VERSION, _anthropic_error, _local_endpoint,
     _openai_url, _raise_stream_error, _to_anthropic, _to_openai_messages,
 )
+from services.ai.connect import racing_transport
 from services.ai.providers import Provider
 from services import privacy
 
@@ -50,7 +52,9 @@ def failure_reason(e: BaseException) -> str:
     """Why a model call failed, in words. httpx's timeouts have EMPTY text: the chat
     showed an error with nothing in it, so nothing at all (live 2026-12-02)."""
     if isinstance(e, httpx.ConnectTimeout):
-        return "the connection timed out"
+        # Which half: a dropped connection, or a server that answers and goes no further.
+        tls = any(f.name == "start_tls" for x in _causes(e) for f in traceback.extract_tb(x.__traceback__))
+        return "it answered, then the secure connection timed out" if tls else "the connection timed out"
     if isinstance(e, httpx.ConnectError):
         return "could not connect to it"
     if isinstance(e, httpx.ReadTimeout):
@@ -58,6 +62,14 @@ def failure_reason(e: BaseException) -> str:
     if isinstance(e, (httpx.RemoteProtocolError, httpx.ReadError)):
         return "the connection was cut"
     return str(e).strip() or type(e).__name__
+
+
+def _causes(e: BaseException | None) -> list[BaseException]:
+    out: list[BaseException] = []
+    while e is not None and len(out) < 8:
+        out.append(e)
+        e = e.__cause__ or e.__context__
+    return out
 
 
 def transient(e: BaseException) -> bool:
@@ -79,7 +91,7 @@ def _client() -> httpx.AsyncClient:
     if c is None or getattr(c, "is_closed", False):
         c = httpx.AsyncClient(
             timeout=httpx.Timeout(_READ_TIMEOUT, connect=_CONNECT_TIMEOUT),
-            limits=httpx.Limits(keepalive_expiry=75))
+            transport=racing_transport(limits=httpx.Limits(keepalive_expiry=240)))
         _clients[loop] = c
     return c
 
