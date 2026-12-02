@@ -89,7 +89,7 @@ response lecture (PDF), the ESD lecture 5 slides (FPGA / VHDL), and a worksheet 
 | L7 | Most messages waited 5 to 16 s: AI Grid drops about 3 new connections in 4 | the stream is read to its end so the connection is reused, kept 4 min; `services/ai/connect.py` starts one more try every second |
 | L8 | "solve 2" rewrote Exercise 1 (b): "2" was found in the title "2. Time constant" | a number is an exercise or a chapter, or nothing |
 | L9 | "yes" was answered by copying the app's own line about a job | that line is an app note, never the assistant's words |
-| L10 | Mine, found by the full test run: the L5 guard used a name that was not set yet, so a workspace reply that loaded a skill crashed (live for about 2 hours on 2026-12-02; checked fixed live after). It also blocked the second try it offered | the plan is read from the open note; the second try is allowed; a test goes through the whole loop |
+| L10 | Mine, found by the full test run: the L5 guard used a name that was not set yet, so a workspace reply that loaded a skill crashed (live for about 1 hour on 2026-12-02; checked fixed live after). It also blocked the second try it offered | the plan is read from the open note; the second try is allowed; a test goes through the whole loop |
 
 ### Known limits
 
