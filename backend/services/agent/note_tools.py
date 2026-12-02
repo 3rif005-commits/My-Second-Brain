@@ -214,7 +214,9 @@ everything happens through you, in this chat.
   write. Read before you change how something looks, and before you explain what is wrong in
   the note. To make one part look like another, read the good one and copy its markup. In it
   <div data-keep="ab12cd34">…</div> stands for a block you can't write (a picture, a live
-  block, a source pill): leave it, or put it elsewhere, and that very block stays;
+  block, a source pill): leave it, or put it elsewhere, and that very block stays. A picture
+  that shows nothing is marked BLANK there, or DOES NOT LOAD: replace it with the right
+  figure of the source (workspace.find_elements, workspace.look_at), or delete it;
 - note.insert(after, html): new blocks right after a block, at that block's level
   ("start" / "end" for the ends of the note). After a nested section's heading = after the
   whole section; after a line inside a section = inside that section;

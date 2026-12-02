@@ -419,12 +419,33 @@ def load_figures(source_ids: list[str]) -> list[dict]:
         if not url:
             continue
         first = re.split(r"(?<=[.!?])\s|\n", r["description"].strip(), maxsplit=1)[0]
+        if first.startswith("|"):                   # a table's reading: its column names
+            first = " · ".join(c.strip() for c in first.split("|") if c.strip(" -:")) or "Table"
         cap = first if len(first) <= 140 else first[:137].rsplit(" ", 1)[0] + "…"
         page = int(r.get("page") or 0)
         out.append({"source": index[r["resource_id"]], "kind": "p" if page else "s",
-                    "pos": page or int(r.get("order_index") or 0), "url": url,
+                    "pos": page or int(r.get("order_index") or 0), "url": url, "path": r["image_path"],
                     "caption": cap + (f" (p. {page})" if page else "")})
     return out
+
+
+_flat: dict[str, bool] = {}
+
+
+def is_blank(path: str) -> bool:
+    """A crop that shows nothing (one flat colour: a masked picture read before
+    2026-12-02 is a black rectangle, live in a student's guide). Best-effort."""
+    if path not in _flat:
+        from services.workspace import storage
+        from services.workspace.figures import _downscale
+        try:
+            _flat[path] = _downscale(storage.download(path)) is None
+        except Exception as e:                      # noqa: BLE001
+            logger.info(f"guide figure not checked: {e}")
+            return False
+        if len(_flat) > 2000:
+            _flat.pop(next(iter(_flat)))
+    return _flat[path]
 
 
 def figure_html(f: dict) -> str:
@@ -465,7 +486,7 @@ def place_figures(html: str, pages: dict[int, set[int]], figures: list[dict]) ->
         if best is None or (f["kind"] == "s" and f["pos"] - best[0] > SECTION_REACH):
             continue
         slot = put.setdefault(best[1], [])
-        if len(slot) < FIGURES_PER_SECTION:
+        if len(slot) < FIGURES_PER_SECTION and not (f.get("path") and is_blank(f["path"])):
             slot.append(figure_html(f))
     for end in sorted(put, reverse=True):
         html = html[:end] + "".join(put[end]) + html[end:]

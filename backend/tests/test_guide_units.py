@@ -357,3 +357,22 @@ def test_a_document_figure_follows_its_section_anchor_within_reach():
 
 def test_no_anchor_no_figure():
     assert g.place_figures("<h2>C</h2><h3>A</h3>", {1: {3}}, [FIG3]) == ("<h2>C</h2><h3>A</h3>", 0)
+
+
+def test_a_blank_picture_is_not_put_in_the_guide(monkeypatch):
+    """Masked pictures read before 2026-12-02 are stored as black rectangles."""
+    import io
+    from PIL import Image
+    from services.workspace import storage
+
+    def png(flat: bool) -> bytes:
+        im = Image.new("RGB", (300, 200), (0, 0, 0))
+        if not flat:
+            im.paste((255, 255, 255), (0, 0, 150, 200))
+        buf = io.BytesIO()
+        im.save(buf, format="PNG")
+        return buf.getvalue()
+    monkeypatch.setattr(g, "_flat", {})
+    monkeypatch.setattr(storage, "download", lambda p: png(p == "black.png"))
+    html, n = g.place_figures(CH, {1: {2, 3, 4, 5}}, [{**FIG3, "path": "black.png"}, {**FIG5, "path": "ok.png"}])
+    assert n == 1 and FIG5["url"] in html and FIG3["url"] not in html

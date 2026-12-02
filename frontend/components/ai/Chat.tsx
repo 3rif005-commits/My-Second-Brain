@@ -477,6 +477,7 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
     let pickedCard: string | null = null;
     let carryOn = false;
     let carryStep: ChatStep | undefined;
+    const sameStep = new Map<string, string>();      // a step taken up again → the one shown
     if (opts.carry) {
       patchItem(assistantId, (it) => it.kind === "assistant"
         ? { ...it, streaming: true, status: "Carrying on…" } : it);
@@ -683,6 +684,8 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
             setItems((prev) => insertBefore(prev, assistantId, {
               kind: "skill", id: uid(), name: ev.name as string,
             }));
+          } else if (ev.type === "tool_call" && (ev.args as { resume?: string } | undefined)?.resume) {
+            sameStep.set(ev.id as string, (ev.args as { resume: string }).resume);
           } else if (ev.type === "tool_call") {
             // Text and steps in the order they happened: what was said before this step
             // stays above it.
@@ -692,13 +695,13 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
             }));
           } else if (ev.type === "tool_result") {
             setItems((prev) => prev.map((it) =>
-              it.kind === "tool" && it.id === ev.id
+              it.kind === "tool" && it.id === (sameStep.get(ev.id as string) ?? ev.id)
                 ? { ...it, summary: ev.summary as string }
                 : it
             ));
           } else if (ev.type === "tool_denied") {
             setItems((prev) => prev.map((it) =>
-              it.kind === "tool" && it.id === ev.id
+              it.kind === "tool" && it.id === (sameStep.get(ev.id as string) ?? ev.id)
                 ? {
                     ...it,
                     denied: ev.reason as string,

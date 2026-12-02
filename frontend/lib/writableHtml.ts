@@ -28,17 +28,19 @@ const keptLabel = (b: AnyBlock): string => {
 };
 
 /** Blocks → HTML, nesting kept. `own` gives the editor's HTML of one block without its
- *  children. `chat`: for the AI (formulas as $…$, placeholders); without it every block
- *  is written as the editor exports it (a section kept to be put back later). */
+ *  children. `chat`: for the AI (formulas as $…$, placeholders; `look` says what is wrong
+ *  with a picture); without it every block is written as the editor exports it (a section
+ *  kept to be put back later). */
 export async function writableHtml(blocks: AnyBlock[], own: (b: AnyBlock) => Promise<string>,
-                                   chat = true): Promise<string> {
+                                   chat = true, look?: (url: string) => Promise<string>): Promise<string> {
   const doc = new DOMParser().parseFromString("<body></body>", "text/html");
 
   const one = async (b: AnyBlock): Promise<Node[]> => {
     if (chat && KEPT[b.type]) {
       const d = doc.createElement("div");
       d.setAttribute("data-keep", String(b.id).slice(0, 8));
-      d.textContent = keptLabel(b);
+      const wrong = b.type === "image" && look && b.props?.url ? await look(String(b.props.url)) : "";
+      d.textContent = keptLabel(b) + (wrong ? ` — ${wrong}` : "");
       return [d];
     }
     if (chat && b.type === "math") {

@@ -36,6 +36,7 @@ import { useToast } from "@/app/providers";
 import { freshFileUrl } from "@/lib/freshFileUrl";
 import { extractEmbeddedBlocks, restoreEmbeddedBlocks, mermaidToDiagrams } from "@/lib/embeddedBlocks";
 import { restoreKept, writableHtml } from "@/lib/writableHtml";
+import { pictureProblem } from "@/lib/pictureProblem";
 import { insertDatabaseBlock } from "../database/DatabaseBlock";
 import { insertButtonBlock } from "../database/ButtonBlock";
 import { insertInteractiveBlock } from "./InteractiveBlock";
@@ -680,7 +681,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, BlockEditorProps>(
         return b ? await writableHtml([b], ownHtml, false) : "";
       },
       async blocksHtml(blocks: AnyBlock[]) {
-        return await writableHtml(blocks, ownHtml);
+        return await writableHtml(blocks, ownHtml, true, pictureProblem);
       },
       sectionBlocks(headingId: string) {
         const doc = editor.document as AnyBlock[];

@@ -84,6 +84,7 @@ describe("what the AI reads, it can write back", () => {
     expect(html).not.toContain("secret-token");
     expect(html).toContain(`data-keep="${doc[1].id.slice(0, 8)}"`);
     expect(html).toContain("picture: Step response");
+    expect(await writableHtml(doc, own, true, async () => "BLANK")).toContain("picture: Step response — BLANK");
     expect(html).toContain("$$a &lt; b$$");
     const back = await parse(`<h4>New title</h4><div data-keep="${doc[1].id.slice(0, 8)}"></div><p>Rewritten</p>`);
     expect(back.map((b) => b.type)).toEqual(["heading", "image", "paragraph"]);
