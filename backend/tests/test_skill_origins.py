@@ -117,3 +117,23 @@ def test_the_settings_api_reports_the_origin(skill_db, tmp_path):
          patch("routers.skills_api._BUNDLED_SKILLS_DIR", bundled):
         skills = TestClient(app).get("/skills", headers={"Authorization": "Bearer x"}).json()["skills"]
     assert {s["name"]: s["origin"] for s in skills} == {"fetched": "installed"}
+
+
+async def test_a_jobs_instructions_are_refused_once_through_the_loop(monkeypatch):
+    """The whole path, not only the guard: its line used a name that was not set yet, and
+    every skill.load ended the reply (live 2026-12-02)."""
+    from prompts._skill_text import SKILLS_DIR
+    from services.agent import engine
+    from services.ai.providers import Provider
+    job = engine.workspace_job_tool([{"skill": "study-guide", "description": "x"}])
+    rounds = [_call("c1", "skill.load", {"name": "study-guide"}),
+              _call("c2", "skill.load", {"name": "study-guide"})]
+    monkeypatch.setattr(engine, "stream_agent", _Scripted(rounds))
+    events = [e async for e in engine._stream_loop(
+        Provider(provider="anthropic", api_key="k", chat_model="m", capabilities={"text"}),
+        messages_payload=[{"role": "user", "content": "make me a study guide"}], tool_schemas=[job],
+        tier=Tier.INTERNAL_API, user_id="u1", tool_calls_made=0,
+        skill_registry=SkillRegistry.load([SKILLS_DIR]), workspace_note="n1")]
+    told = [e["summary"] for e in events if e["type"] == "tool_result"]
+    assert told == ["study-guide is a job: it runs by itself", "loaded study-guide"]
+    assert [e["name"] for e in events if e["type"] == "skill_active"] == ["study-guide"]

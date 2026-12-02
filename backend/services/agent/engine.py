@@ -1574,8 +1574,10 @@ async def _stream_loop(
                     _answer(slot, f"No skill by that name. Available:\n{available}")
                     yield _ev({"type": "tool_denied", "id": slot["id"],
                                "tool": tool, "reason": "unknown skill"})
-                elif (why_not := _job_not_by_hand(skill, tool_schemas, jobs_told, guide, worksheet_turn)):
+                elif (why_not := _job_not_by_hand(skill, tool_schemas, jobs_told,
+                                                              note_turn.guide if note_turn else None, worksheet_turn)):
                     _answer(slot, why_not)
+                    seen_calls.pop(call_key, None)       # it may ask again, for the format
                     yield _ev({"type": "tool_result", "id": slot["id"], "data": {},
                                "summary": f"{skill.name} is a job: it runs by itself"})
                 else:
