@@ -54,3 +54,46 @@ answer; every turn ends with words.
 Progress and live results: section 3 (below), filled as each step is checked.
 
 ## 3. Progress
+
+Steps A to I are built, deployed and checked live on 2026-12-02 (commits `7b2cd74e` to
+`630155b6`), in the user's Chrome on the deployed site, with three throwaway notes: the step
+response lecture (PDF), the ESD lecture 5 slides (FPGA / VHDL), and a worksheet of 3 exercises.
+
+### What passed live
+
+| Situation | Result |
+|---|---|
+| "Put the figure of page 2 after the first paragraph, and make the 63.2 % sentence a red quote" (failed before) | done in 28 s, no click |
+| A tap on "Write chapter 1" | written by the guide's writer, checks reported |
+| "Write all the chapters that are left", then a second message typed while it works | 3 chapters written, the message waited its turn |
+| "Make me a study guide of this lecture" | plan, then 4 chapters, in one message (past the time limit it carried on by itself) |
+| Undo, then move a figure | done, right order |
+| "What is on page 5, and on page 40?" | page 5 explained; page 40 does not exist, and it says so |
+| "Add only the formulas that are really missing" | checked 4 places, found none missing, changed nothing |
+| "Why are some pictures black? Fix them" | found the real cause with its tools |
+| Worksheet: solve 1; "solve exercise 7"; solve 2 and 3, check all, table | all right; no Exercise 7, said so; corrected the 2 answers its check differed on |
+| "You deleted exercise 3!" (false) | looked, said it is still there, changed nothing |
+| Restore a part; Stop; French, six formats in one message | all right |
+| The server restarting in the middle of an answer | said so, with Try again, which worked |
+
+### What the live tests found, and the fix
+
+| # | Found | Fix |
+|---|---|---|
+| L1 | The AI read a callout as an empty box with its content after it, and wrote that form back | `lib/writableHtml.ts`: what it reads is what it writes; a picture is `data-keep` |
+| L2 | A formula meant to be added replaced a figure; one line changed cost the section; a quote became a plain line | `_keep_special`, `_keep_the_rest` (`shorten`), `_same_type` |
+| L3 | After an undo it described the wrong state; after writing a chapter it used old ids | `back_in_the_note`, `now_in_the_note` |
+| L4 | A write longer than one message: "all four are written" (false), and chapter 4 started twice | the reply waits for that very run (`continue_turn.do`, `resume`); the page joins a part being written |
+| L5 | "Make me a study guide" in words: read the instructions, wrote it by hand in a NEW note | `_job_not_by_hand`, `_NEW_NOTE` |
+| L6 | It could not know which pictures were black | the page looks at its pictures; BLANK / DOES NOT LOAD in the outline; `replace` on the source tools; the guide skips a blank crop |
+| L7 | Most messages waited 5 to 16 s: AI Grid drops about 3 new connections in 4 | the stream is read to its end so the connection is reused, kept 4 min; `services/ai/connect.py` starts one more try every second |
+| L8 | "solve 2" rewrote Exercise 1 (b): "2" was found in the title "2. Time constant" | a number is an exercise or a chapter, or nothing |
+| L9 | "yes" was answered by copying the app's own line about a job | that line is an app note, never the assistant's words |
+
+### Known limits
+
+- A source read before 2026-12-02 keeps its black pictures until it is read again; reading it
+  again heals the notes that use them (checked: 19 of 19 pictures fine after).
+- Which half of the connection AI Grid drops is not known; the chat says "it answered, then the
+  secure connection timed out" when it is the second half.
+- A push restarts the free server: an answer being written at that moment is lost (and said so).
