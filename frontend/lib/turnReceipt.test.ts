@@ -31,3 +31,17 @@ describe("what a past reply really did, in the history", () => {
     ]);
   });
 });
+
+describe("what the app did is a note, never the assistant's words", () => {
+  const job = { role: "assistant", content: "", aside: true, receipt: "[App note, not the student: the job finished.]" };
+  it("a job before a reply: only its note goes on, with the next question", () => {
+    expect(withReceipts([{ role: "user", content: "solve 1" }, job,
+      { role: "assistant", content: "Solved. Exercise 2?", receipt: "[App note: wrote it.]" }, { role: "user", content: "yes" }]))
+      .toEqual([{ role: "user", content: "solve 1" }, { role: "assistant", content: "Solved. Exercise 2?" },
+        { role: "user", content: "[App note, not the student: the job finished.]\n[App note: wrote it.]\n\nyes" }]);
+  });
+  it("a job alone still separates two questions", () => {
+    expect(withReceipts([{ role: "user", content: "/study-guide" }, job, { role: "user", content: "go on" }])
+      .map((m) => m.role)).toEqual(["user", "assistant", "user"]);
+  });
+});

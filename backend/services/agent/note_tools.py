@@ -820,7 +820,9 @@ class WorksheetTurn:
                     return kids[i]
             if ex:
                 return ex
-        low = r.lower()
+        # A number is an exercise's number, never text to look for: "2" found "2. Time
+        # constant" and rewrote Exercise 1 (b) (live 2026-12-02).
+        low = "" if num or len(r) < 4 else r.lower()
         hits = [u for u in units if low and low in f"{u.get('label', '')} {u.get('title', '')}".lower()]
         if len(hits) == 1:
             return hits[0]
@@ -1005,7 +1007,8 @@ class GuideTurn:
             int(m.group(1)) if (m := re.match(r"^0*(\d+)\b", bare)) and "." not in bare else None)
         if n and 1 <= n <= len(chapters):
             return chapters[n - 1]
-        hits = [u for u in self.rows if u.get("key") and bare and
+        # A number that is no chapter's is not text to look for in titles.
+        hits = [] if n or len(bare) < 3 else [u for u in self.rows if u.get("key") and
                 bare in re.sub(r"\s+", " ", str(u.get("title") or "")).lower()]
         if len(hits) == 1:
             return hits[0]
@@ -1212,5 +1215,7 @@ def units_suggestions(guide: GuideTurn | None, worksheet: WorksheetTurn | None) 
                                "worksheet.solve", part="all"))
         elif tops:
             out.append(tap("Check my answers", "Check all the answers.", "worksheet.check", part="all"))
+            # Planned for one exercise only: the sheet may have more.
+            out.append({"label": "Solve the next exercise", "send": "Solve the next exercise of the sheet."})
         return out
     return []

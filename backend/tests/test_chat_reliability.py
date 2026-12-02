@@ -510,3 +510,23 @@ def test_a_made_up_token_is_refused():
 def test_a_blank_picture_is_marked_in_the_outline():
     t = NoteTurn("n", [{"id": "aaaa1111", "depth": 0, "type": "image", "kind": "BLANK", "text": "Slide 11"}], acks=True)
     assert note_tools.render_outline(t) == "[aaaa1111] image BLANK: Slide 11"
+
+
+def test_an_exercise_number_never_means_a_part_of_another():
+    w = note_tools.WorksheetTurn("n", [
+        {"key": "1", "parent_key": "", "label": "Exercise 1", "title": "Exercise 1 · First-order", "state": "written"},
+        {"key": "1.1", "parent_key": "1", "label": "1.", "title": "Static gain", "state": "written"},
+        {"key": "1.2", "parent_key": "1", "label": "2.", "title": "Time constant", "state": "written"}])
+    for asked in ("2", "Exercise 2", "exercise 02", "2."):
+        with pytest.raises(NoteOpError, match="solve-worksheet"):
+            note_tools.solve_op({"part": asked}, w)
+    assert w.resolve("1.2")["key"] == "1.2" and w.resolve("1 (b)")["key"] == "1.2"
+    assert w.resolve("time constant")["key"] == "1.2" and w.resolve("Exercise 1")["key"] == "1"
+
+
+def test_a_chapter_number_is_never_text_to_look_for():
+    g = GuideTurn("n", [{"key": "1", "kind": "chapter", "title": "The 7 rules", "position": 1},
+                        {"key": "2", "kind": "chapter", "title": "Delay", "position": 2}])
+    with pytest.raises(NoteOpError, match="No chapter"):
+        g.resolve("chapter 7")
+    assert g.resolve("delay")["key"] == "2" and g.resolve("chapter two")["key"] == "2"

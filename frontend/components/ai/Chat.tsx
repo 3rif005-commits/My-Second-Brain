@@ -1630,7 +1630,7 @@ function storedItems(m: any, i: number): StreamItem[] {
 
 /** One item, as the agent reads it. Only a reply's last words: what it said between its
  *  steps, replayed as plain text, taught the model to narrate steps it never took. */
-function historyOf(i: StreamItem): (HistoryMessage & { receipt?: string })[] {
+function historyOf(i: StreamItem): (HistoryMessage & { receipt?: string; aside?: boolean })[] {
   if (i.kind === "user") return [{ role: "user", content: i.content }];
   if (i.kind === "job") {
     const r = i.job.result;
@@ -1639,7 +1639,7 @@ function historyOf(i: StreamItem): (HistoryMessage & { receipt?: string })[] {
       : r.guide ? `The ${i.job.title} job planned ${r.found?.chapters ?? "its"} chapters${i.job.applied
         ? "; they are in the note, not written yet." : "; they were not put in the note."}`
       : `The ${i.job.title} job finished${i.job.applied ? " and its result is in the note." : "; its result was not put in the note."}`;
-    return [{ role: "assistant", content: what }];
+    return [{ role: "assistant", content: "", aside: true, receipt: `[App note, not the student: ${what}]` }];
   }
   if (i.kind !== "assistant") return [];
   const content = i.content.trim() || (i.failed ? `(No answer: ${i.failed})` : i.actions?.length ? "(done)" : "");

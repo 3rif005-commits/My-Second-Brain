@@ -28,16 +28,21 @@ export function turnReceipt(i: ReceiptSource): string {
 
 export interface HistoryMessage { role: string; content: string; private?: boolean }
 
-/** Each past reply's receipt, put at the start of the user message after it. */
-export function withReceipts(messages: (HistoryMessage & { receipt?: string })[]): HistoryMessage[] {
+/** Each past reply's receipt, put at the start of the user message after it.
+ *  `aside`: something the app did (a job), not words of the assistant's: only its receipt
+ *  goes on. As a reply it was copied: "yes" was answered with "The Solve worksheet job
+ *  finished and its result is in the note." (live 2026-12-02). */
+export function withReceipts(messages: (HistoryMessage & { receipt?: string; aside?: boolean })[]): HistoryMessage[] {
   const out: HistoryMessage[] = [];
-  let pending = "";
-  for (const { receipt, ...m } of messages) {
-    if (m.role === "user" && pending) {
-      out.push({ ...m, content: `${pending}\n\n${m.content}` });
-      pending = "";
-    } else out.push(m);
-    if (m.role === "assistant") pending = receipt ?? "";
+  let pending: string[] = [];
+  for (const { receipt, aside, ...m } of messages) {
+    if (m.role === "user" && pending.length) {
+      // Two questions in a row are one message to some models: a job alone still answers.
+      if (out[out.length - 1]?.role === "user") out.push({ role: "assistant", content: "(Done by the app.)" });
+      out.push({ ...m, content: `${pending.join("\n")}\n\n${m.content}` });
+      pending = [];
+    } else if (!aside) out.push(m);
+    if (m.role === "assistant" && receipt) pending.push(receipt);
   }
   return out;
 }
