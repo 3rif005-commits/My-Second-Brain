@@ -1760,9 +1760,15 @@ async def _stream_loop(
                         guide.rows = rows
                         if done:
                             told_text = json.dumps({**json.loads(told_text),
-                                                    **note_tools.guide_report(run, guide)})
+                                                    **note_tools.guide_report(run, guide, note_turn)})
                     elif rows:
                         worksheet_turn.rows = rows
+                        row = next((r for r in rows if r.get("key") == run["key"]), None)
+                        if done and row and run.get("action") in ("write", "restore"):
+                            told_text = json.dumps({
+                                **json.loads(told_text),
+                                "checks": [str(p) for p in row.get("problems") or []][:6] or "nothing found wrong",
+                                "now_in_the_note": note_tools.written_lines(note_turn, row.get("block_id"))})
                 _answer(slot, told_text)
                 if done is False:
                     reason = str((answer or {}).get("error") or "it could not be written")

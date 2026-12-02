@@ -210,9 +210,11 @@ message, one block per line: [id] type: first words. INDENTATION IS NESTING: lin
 indented under a block are inside it (a toggle's or heading's section). To change the
 note, use the note tools. The student never has to click, paste or insert anything:
 everything happens through you, in this chat.
-- note.read(id, through?): a block's or section's full html, as it is now. Read before you
-  change how something looks, and before you explain what is wrong in the note. To make one
-  part look like another, read the good one and copy its markup;
+- note.read(id, through?): a block's or section's full html, as it is now, in the form you
+  write. Read before you change how something looks, and before you explain what is wrong in
+  the note. To make one part look like another, read the good one and copy its markup. In it
+  <div data-keep="ab12cd34">…</div> stands for a block you can't write (a picture, a live
+  block, a source pill): leave it, or put it elsewhere, and that very block stays;
 - note.insert(after, html): new blocks right after a block, at that block's level
   ("start" / "end" for the ends of the note). After a nested section's heading = after the
   whole section; after a line inside a section = inside that section;
@@ -228,9 +230,10 @@ everything happens through you, in this chat.
   that runs or that they can click in the note.
 The html is this app's: <h2>–<h6>, <p>, lists, <table>, quotes <blockquote>, maths as $…$
 (inline) or $$…$$ (own line), callouts <div data-type="callout" data-callout-type="TIP|NOTE|
-IMPORTANT|WARNING|CAUTION|FORMULA|EXAM|OVERVIEW">…</div>, toggles <details><summary>…</summary>
-…</details> (a toggle HEADING: <details><summary><h5>…</h5></summary>…</details>), colours
-<span data-style-type="textColor" data-value="red">…</span>, inline code <code>…</code>, and
+IMPORTANT|WARNING|CAUTION|FORMULA|EXAM|OVERVIEW"><p>…</p></div> (its icon comes by itself),
+toggles <details><summary>…</summary>…</details> (a toggle HEADING: <details><summary><h5>…</h5>
+</summary>…</details>) — what is in the box or the toggle goes INSIDE its tag —, text colour
+<span data-style-type="textColor" data-value="red">…</span> (or backgroundColor: a highlight), inline code <code>…</code>, and
 CODE BLOCKS <pre><code class="language-python">…</code></pre> (any language). Code the student
 asks to write, read, learn or copy — HTML included — is a code block through note.insert,
 written whole, never a live page. A [[src:…]] token alone in a <p> becomes the real quote,
@@ -381,6 +384,7 @@ def convert(raw: str) -> str:
     if _SCRIPT.search(_PRE.sub(" ", src)):
         raise NoteOpError("No <script>, <style> or <iframe> in note html: a live page goes "
                           "through note.insert_live with kind \"html\".")
+    _no_empty_boxes(src)
     if "<" not in src:
         src = "".join(f"<p>{_html.escape(p.strip(), quote=False)}</p>"
                       for p in re.split(r"\n\s*\n", src) if p.strip())
@@ -393,6 +397,70 @@ def convert(raw: str) -> str:
         raise NoteOpError(f"These formulas would show as text: {', '.join(left[:3])}. "
                           "Write valid LaTeX between single $…$.")
     return out
+
+
+_EMPTY_CALLOUT = re.compile(r'<div\b[^>]*data-type="callout"[^>]*>\s*(?:<p>)?\s*[^\w<$]{0,6}\s*(?:</p>)?\s*</div>')
+_EMPTY_TOGGLE = re.compile(r"<details\b[^>]*>\s*<summary\b[^>]*>(.*?)</summary>\s*</details>", re.I | re.S)
+
+
+def _no_empty_boxes(src: str) -> None:
+    """A callout or a toggle with nothing in it: what belongs inside was written after
+    it (live 2026-12-02: an empty formula box, and its formula below it)."""
+    bare = _PRE.sub(" ", src)
+    if _EMPTY_CALLOUT.search(bare):
+        raise NoteOpError('A callout in this html is empty. Write its content inside it: '
+                          '<div data-type="callout" data-callout-type="FORMULA"><p>…</p></div>.')
+    m = _EMPTY_TOGGLE.search(bare)
+    if m:
+        title = re.sub(r"<[^>]+>", "", m.group(1)).strip()[:60]
+        raise NoteOpError(f"The toggle “{title}” is empty. Write what it hides inside it, after its "
+                          "</summary> and before its </details>.")
+
+
+#: Blocks the model can't write as html: in html they are <div data-keep="id">.
+KEPT_TYPES = {"image": "picture", "video": "video", "audio": "audio", "file": "file",
+              "interactive": "live block"}
+_BLOCK_TAG = re.compile(r"<(h[1-6]|p|ul|ol|li|table|blockquote|details|pre|div|figure|hr)\b", re.I)
+
+
+def _same_type(turn: NoteTurn, bid: str, html: str) -> str:
+    """Only text given for a block: it stays the kind of block it was (a quote rewritten
+    as bare text came out a plain paragraph, live 2026-12-02)."""
+    if _BLOCK_TAG.search(html) or TOKEN.search(html):
+        return html
+    b = turn.outline[turn.index(bid)]
+    kind = str(b.get("type"))
+    if kind == "quote":
+        return f"<blockquote>{html}</blockquote>"
+    if kind == "heading":
+        h = f"<h{int(b.get('level') or 2)}>{html}</h{int(b.get('level') or 2)}>"
+        return h
+    if kind == "bulletListItem":
+        return f"<ul><li>{html}</li></ul>"
+    if kind == "numberedListItem":
+        return f"<ol><li>{html}</li></ol>"
+    return html
+
+
+def _keep_special(turn: NoteTurn, bid: str, through: str | None, html: str) -> None:
+    """A rewrite never drops a picture or a live block by accident (live 2026-12-02: a
+    formula meant to be added replaced the figure under it)."""
+    first = turn.index(bid)
+    last = turn.index(through) if through else first
+    last += turn.under(last)
+    lost = [b for b in turn.outline[first:last + 1] if b.get("type") in KEPT_TYPES
+            and not any(str(b.get("id")).startswith(k) for k in _KEEP_ID.findall(html))]
+    if not lost:
+        return
+    names = ", ".join(f"the {KEPT_TYPES[b['type']]} [{str(b.get('id'))[:SHORT]}]"
+                      + (f" “{str(b.get('text'))[:40]}”" if b.get("text") else "") for b in lost[:4])
+    keep = " ".join(f'<div data-keep="{str(b.get("id"))[:SHORT]}"></div>' for b in lost[:4])
+    raise NoteOpError(f"This would remove {names}. To add something beside it, use note.insert. To "
+                      f"rewrite around it, put {keep} in your html where it should stay. To remove "
+                      "it, use note.delete.")
+
+
+_KEEP_ID = re.compile(r'data-keep="([0-9a-zA-Z-]{4,})"')
 
 
 def live_block(kind: str, code: str, title: str) -> str:
@@ -523,7 +591,9 @@ def execute(tool: str, args: dict, turn: NoteTurn,
                 f" and the {n} block{'s' if n != 1 else ''} under it" if n else "")
     elif tool == "note.replace":
         bid = turn.resolve(args.get("id"))
-        html, recs = _html_op(turn, worksheet, args.get("html") or "", at=bid)
+        html, recs = _html_op(turn, worksheet, _same_type(turn, bid, args.get("html") or "")
+                              if not through else args.get("html") or "", at=bid)
+        _keep_special(turn, bid, turn.resolve(args.get("through")) if through else None, html)
         op = {"action": "replace", "target": bid, "html": html}
         if recs:
             op["inserts"] = recs
@@ -956,9 +1026,35 @@ def guide_op(args: dict, g: GuideTurn, *, tool: str = "guide.write") -> dict:
             "summary": f"{'Rewrite' if redo else 'Write'} {name}"}
 
 
-def guide_report(run: dict, g: GuideTurn) -> dict:
+def written_lines(turn: NoteTurn, block_id: str | None, cap: int = 60) -> list[str]:
+    """A written part as the note has it now, its new ids included: a heading's section
+    (flat) or a block with what is under it. Deep lines are left out when it is long."""
+    at = turn.index(str(block_id)) if block_id and str(block_id) in turn.ids() else -1
+    if at < 0:
+        return []
+    head = turn.outline[at]
+    level, depth = int(head.get("level") or 9), turn.depth(at)
+    part = [head]
+    for b in turn.outline[at + 1:]:
+        d = int(b.get("depth") or 0)
+        if d < depth or (d == depth and b.get("type") == "heading" and int(b.get("level") or 9) <= level):
+            break
+        if d == depth and head.get("type") != "heading":
+            break
+        part.append(b)
+    for limit in (9, 1, 0):
+        shown = [b for b in part if int(b.get("depth") or 0) - depth <= limit]
+        if len(shown) <= cap:
+            break
+    lines = [_line(b) for b in shown[:cap]]
+    if len(part) > len(lines):
+        lines.append(f"(… {len(part) - len(lines)} more blocks inside these: note.read a heading to see them)")
+    return lines
+
+
+def guide_report(run: dict, g: GuideTurn, turn: NoteTurn | None = None) -> dict:
     """What the model is told about a chapter that landed: its sections, what its
-    checks found, and what comes next."""
+    checks found, its blocks with their new ids, and what comes next."""
     out: dict = {}
     if run.get("action") == "all":
         out["chapters"] = [f"{g.number(c)}. {c.get('title')}: "
@@ -974,6 +1070,8 @@ def guide_report(run: dict, g: GuideTurn) -> dict:
                     key=lambda r: r.get("position") or 0)]
             problems = [str(p) for p in row.get("problems") or []]
             out["checks"] = problems[:6] or "nothing found wrong"
+            if turn is not None:
+                out["now_in_the_note"] = written_lines(turn, row.get("block_id"))
     nxt = g.next()
     out["next"] = f"chapter {g.number(nxt)}: {nxt.get('title')}" if nxt else "every chapter is written"
     return out

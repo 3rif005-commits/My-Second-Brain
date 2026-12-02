@@ -220,7 +220,9 @@ export function useNoteUnits(noteId: string,
     const me = unitsRef.current.find((u) => u.key === key)!;
     const head = blockOf(key)!;
     // A chapter never written: nothing to replace but its skeleton, nothing to go back to.
-    const current = me.state === "planned" ? "" : compactBlockHtml(await ed.sectionHtml(head.id));
+    // Unless something was typed there by hand: then it is kept like any earlier version.
+    const current = me.state === "planned" && isUntouchedSection(ed.sectionBlocks(head.id))
+      ? "" : compactBlockHtml(await ed.sectionHtml(head.id));
     // A chapter builds on the ones before it, as the note has them now (the
     // student's edits included): their notation, what they already explain.
     // What the AI wrote of them, from this browser: the difference is what the

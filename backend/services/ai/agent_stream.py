@@ -78,7 +78,7 @@ def _client() -> httpx.AsyncClient:
     if c is None or getattr(c, "is_closed", False):
         c = httpx.AsyncClient(
             timeout=httpx.Timeout(_READ_TIMEOUT, connect=_CONNECT_TIMEOUT),
-            limits=httpx.Limits(keepalive_expiry=45))
+            limits=httpx.Limits(keepalive_expiry=75))
         _clients[loop] = c
     return c
 
@@ -424,6 +424,19 @@ def _stop_reason(raw: str | None) -> str:
     return "length" if r in ("length", "max_tokens") else r
 
 
+async def _finish_body(lines: AsyncIterator[str]) -> None:
+    """Read to the end of the response after [DONE]. Leaving it unread closes the
+    connection: every round of a turn then opened a new one, and a gateway that
+    drops new connections (AI Grid) failed one round in four (live 2026-12-02)."""
+    async def rest() -> None:
+        async for _ in lines:
+            pass
+    try:
+        await asyncio.wait_for(rest(), 1.5)
+    except (asyncio.TimeoutError, httpx.HTTPError, RuntimeError):
+        pass
+
+
 async def _stream_openai(client: httpx.AsyncClient, url: str, headers: dict,
                          model: str, messages: list[dict], tools: list[dict],
                          max_tokens: int, think: bool | None = None,
@@ -452,11 +465,13 @@ async def _stream_openai(client: httpx.AsyncClient, url: str, headers: dict,
             body = await resp.aread()
             raise RuntimeError(f"LLM error {resp.status_code}: {body.decode()[:400]}")
 
-        async for line in resp.aiter_lines():
+        lines = resp.aiter_lines()
+        async for line in lines:
             if not line.startswith("data: "):
                 continue
             raw = line[6:]
             if raw == "[DONE]":
+                await _finish_body(lines)
                 break
             try:
                 data = json.loads(raw)

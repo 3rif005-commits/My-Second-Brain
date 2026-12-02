@@ -325,3 +325,67 @@ def test_old_pages_keep_the_old_way():
     assert "note.read" not in [s["name"] for s in note_tools.schemas(t)]
     with pytest.raises(NoteOpError, match="reload"):
         note_tools.execute("note.read", {"id": P2[:8]}, t)
+
+
+# ── what the AI writes keeps its form (live 2026-12-02) ─────────────────────
+
+def _page():
+    from services.agent import note_tools
+    return note_tools.NoteTurn(note_id="n", acks=True, outline=[
+        {"id": "aaaa1111", "depth": 0, "type": "quote", "text": "Static gain K"},
+        {"id": "bbbb2222", "depth": 0, "type": "heading", "level": 5, "toggle": True, "text": "Worked example"},
+        {"id": "cccc3333", "depth": 1, "type": "image", "text": "First-order response"},
+        {"id": "dddd4444", "depth": 0, "type": "image", "text": "Effect of damping"},
+        {"id": "eeee5555", "depth": 0, "type": "paragraph", "text": "After"}])
+
+
+def test_a_rewrite_never_drops_a_picture_by_accident():
+    from services.agent import note_tools
+    t = _page()
+    with pytest.raises(note_tools.NoteOpError, match="Effect of damping.*note.insert"):
+        note_tools.execute("note.replace", {"id": "dddd4444", "html": "<p>$K=1$</p>"}, t)
+    with pytest.raises(note_tools.NoteOpError, match='data-keep="cccc3333"'):
+        note_tools.execute("note.replace", {"id": "bbbb2222", "html": "<h5>Example</h5>"}, t)
+    _, op = note_tools.execute("note.replace", {
+        "id": "bbbb2222", "html": '<details><summary><h5>Example</h5></summary>'
+                                  '<div data-keep="cccc3333"></div></details>'}, t)
+    assert 'data-keep="cccc3333"' in op["html"]
+
+
+def test_bare_text_keeps_the_kind_of_block_it_rewrites():
+    from services.agent import note_tools
+    green = '<span data-style-type="backgroundColor" data-value="green">Static gain K</span>'
+    _, op = note_tools.execute("note.replace", {"id": "aaaa1111", "html": green}, _page())
+    assert op["html"] == f"<blockquote>{green}</blockquote>"
+    _, op = note_tools.execute("note.replace", {"id": "eeee5555", "html": green}, _page())
+    assert op["html"] == green
+
+
+def test_an_empty_box_or_toggle_is_sent_back():
+    from services.agent import note_tools
+    t = _page()
+    for html in ('<div data-type="callout" data-callout-type="FORMULA">📓</div><h5>Formula</h5>',
+                 '<div data-type="callout" data-callout-type="TIP"><p></p></div>',
+                 '<details open="" data-level="3"><summary><h5>Example</h5></summary></details><p>x</p>'):
+        with pytest.raises(note_tools.NoteOpError, match="empty"):
+            note_tools.execute("note.insert", {"after": "end", "html": html}, t)
+    _, op = note_tools.execute("note.insert", {
+        "after": "end", "html": '<div data-type="callout" data-callout-type="FORMULA"><p>$K$</p></div>'
+                                '<div data-type="callout" data-callout-type="TIP">Short</div>'}, t)
+    assert "Short" in op["html"]
+
+
+@pytest.mark.asyncio
+async def test_the_connection_is_read_to_its_end_so_the_next_round_reuses_it():
+    from services.ai import agent_stream
+    seen = []
+
+    async def lines():
+        for x in ("data: [DONE]", "", "tail"):
+            seen.append(x)
+            yield x
+    it = lines()
+    async for _ in it:
+        await agent_stream._finish_body(it)
+        break
+    assert seen == ["data: [DONE]", "", "tail"]

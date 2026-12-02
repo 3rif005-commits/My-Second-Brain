@@ -35,6 +35,7 @@ import { modelFileFrom, modelTitle, uploadModel } from "@/lib/modelDrop";
 import { useToast } from "@/app/providers";
 import { freshFileUrl } from "@/lib/freshFileUrl";
 import { extractEmbeddedBlocks, restoreEmbeddedBlocks, mermaidToDiagrams } from "@/lib/embeddedBlocks";
+import { restoreKept, writableHtml } from "@/lib/writableHtml";
 import { insertDatabaseBlock } from "../database/DatabaseBlock";
 import { insertButtonBlock } from "../database/ButtonBlock";
 import { insertInteractiveBlock } from "./InteractiveBlock";
@@ -187,7 +188,7 @@ export interface BlockEditorHandle {
   replaceSectionWithHtml: (headingId: string, html: string) => Promise<AnyBlock[]>;
   /** The editor's HTML of a block and its children. */
   blockHtml: (blockId: string) => Promise<string>;
-  /** The editor's HTML of these blocks (with their children). */
+  /** These blocks (with their children) as the AI writes them (lib/writableHtml.ts). */
   blocksHtml: (blocks: AnyBlock[]) => Promise<string>;
   /** A heading's section: it and the top-level blocks under it, up to the next
    *  heading of its level or higher (a study guide's chapter or section). */
@@ -427,9 +428,18 @@ export const BlockEditor = forwardRef<BlockEditorHandle, BlockEditorProps>(
 
     // A generated draft → blocks, with the callout bodies BlockNote's own
     // parser would drop (see calloutChildren.ts).
+    const ownHtml = async (b: AnyBlock): Promise<string> => editor.blocksToHTMLLossy([b]);
+    const blockStarting = (idStart: string) => {
+      let hit: AnyBlock | undefined;
+      editor.forEachBlock((b: AnyBlock) => {
+        if (String(b.id).toLowerCase().startsWith(idStart)) hit = b;
+        return !hit;
+      });
+      return hit;
+    };
     const parseDraftHtml = async (draftHtml: string): Promise<AnyBlock[]> => {
       // Ready-made blocks (source inserts, citation pills) skip the HTML parser.
-      const { html, embedded } = extractEmbeddedBlocks(draftHtml);
+      const { html, embedded } = extractEmbeddedBlocks(restoreKept(draftHtml, blockStarting));
       const doc = new window.DOMParser().parseFromString(html, "text/html");
       const { strippedHtml, calloutChildren } = await extractCalloutChildren(
         mergeRedundantToggleHeadings(inlineMathInTableCells(doc.body.innerHTML)),
@@ -667,10 +677,10 @@ export const BlockEditor = forwardRef<BlockEditorHandle, BlockEditorProps>(
       },
       async blockHtml(blockId: string) {
         const b = editor.getBlock(blockId);
-        return b ? await editor.blocksToHTMLLossy([b]) : "";
+        return b ? await writableHtml([b], ownHtml, false) : "";
       },
       async blocksHtml(blocks: AnyBlock[]) {
-        return blocks.length ? await editor.blocksToHTMLLossy(blocks) : "";
+        return await writableHtml(blocks, ownHtml);
       },
       sectionBlocks(headingId: string) {
         const doc = editor.document as AnyBlock[];
@@ -688,7 +698,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, BlockEditorProps>(
         const level = doc[at].props?.level ?? 1;
         let end = at + 1;
         while (end < doc.length && !(doc[end].type === "heading" && (doc[end].props?.level ?? 1) <= level)) end++;
-        return await editor.blocksToHTMLLossy(doc.slice(at, end));
+        return await writableHtml(doc.slice(at, end), ownHtml, false);
       },
       replaceSectionWithBlocks(headingId: string, blocks: AnyBlock[]) {
         const doc = editor.document as AnyBlock[];
