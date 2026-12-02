@@ -246,7 +246,7 @@ async def test_a_dropped_connection_is_tried_again_in_view(no_waiting):
 async def test_a_model_that_never_answers_gives_way_to_the_next(no_waiting):
     import httpx
     other = Provider(provider="openai", api_key="k", chat_model="other", capabilities={"text"})
-    client = _Flaky([httpx.ConnectTimeout("")] * 2, [
+    client = _Flaky([httpx.ConnectTimeout("")] * 3, [
         call("c1", "brain.search_brain", {"query": "x"}), say("Answered.")])
     with patch.object(engine, "execute_brain_tool", return_value={"matches": []}):
         events = await _collect(client, messages=[], fallbacks=[other])
