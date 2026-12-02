@@ -1040,7 +1040,8 @@ def guide_op(args: dict, g: GuideTurn, *, tool: str = "guide.write") -> dict:
     if tool == "guide.write" and part.lower() in ("all", "the rest", "rest", "everything"):
         left = [c for c in g.chapters() if c.get("state") == "planned"]
         if not left:
-            raise NoteOpError("Every chapter of the plan is written.")
+            raise NoteOpError("Every chapter of the plan is written already: " + "; ".join(
+                f"{g.number(c)}. {c.get('title')}" for c in g.chapters()) + ".")
         if len(left) > 1:
             return {"note_id": g.note_id, "key": "*", "note": note, "redo": False, "action": "all",
                     "summary": f"Write the {len(left)} chapters left"}
@@ -1056,6 +1057,18 @@ def guide_op(args: dict, g: GuideTurn, *, tool: str = "guide.write") -> dict:
     redo = row.get("state") not in ("planned", None)
     return {"note_id": g.note_id, "key": row["key"], "note": note, "redo": redo, "action": "write",
             "summary": f"{'Rewrite' if redo else 'Write'} {name}"}
+
+
+RUN_ACTIONS = {"write", "all", "check", "sheet", "restore"}
+
+
+def resumed(args: dict, note_id: str | None) -> dict:
+    """The run a message whose time was up was waiting for (the page is still writing it)."""
+    raw = args.get("run") if isinstance(args.get("run"), dict) else {}
+    action = raw.get("action") if raw.get("action") in RUN_ACTIONS else "write"
+    return {"note_id": note_id, "key": str(raw.get("key") or "")[:60], "note": "", "action": action,
+            "redo": bool(raw.get("redo")), "summary": str(raw.get("summary") or "Write it")[:200],
+            "resume": str(args.get("resume"))[:80]}
 
 
 def written_lines(turn: NoteTurn, block_id: str | None, cap: int = 60) -> list[str]:

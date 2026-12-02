@@ -536,6 +536,11 @@ export function NotePane({
     if (!inNote()) throw new Error("Its heading could not be put back in the note.");
   }, [note.id, insertUnit, insertChapter]);
 
+  //: Runs by their id (a message whose time is up asks for its run again), and the
+  //: parts being written now: asked for twice, a part is written once.
+  const runsRef = useRef<Map<string, Promise<Record<string, unknown> | undefined>>>(new Map());
+  const partRuns = useRef<Map<string, Promise<void>>>(new Map());
+
   useEffect(() => {
     const on = (e: Event) => {
       const d = (e as CustomEvent<UnitRunDetail>).detail;
@@ -543,12 +548,18 @@ export function NotePane({
       const say = (state: UnitRunState["state"], more: Partial<UnitRunState> = {}) =>
         window.dispatchEvent(new CustomEvent<UnitRunState>(UNIT_RUN_STATE, { detail: { id: d.id, state, ...more } }));
       const api = () => unitsRef.current;
-      const write = async (key: string, what: string) => {
-        await partReady(key);
-        applyingRef.current = true;                 // the AI's writing, not the student's typing
-        try { await api().redo(key, what); await api().settle(key); }
-        finally { setTimeout(() => { applyingRef.current = false; }, 400); }
-        userEditedRef.current = true;               // a later Insert appends, never replaces this
+      const write = (key: string, what: string): Promise<void> => {
+        const going = partRuns.current.get(key);
+        if (going) return going;
+        const p = (async () => {
+          await partReady(key);
+          applyingRef.current = true;               // the AI's writing, not the student's typing
+          try { await api().redo(key, what); await api().settle(key); }
+          finally { setTimeout(() => { applyingRef.current = false; }, 400); }
+          userEditedRef.current = true;             // a later Insert appends, never replaces this
+        })().finally(() => partRuns.current.delete(key));
+        partRuns.current.set(key, p);
+        return p;
       };
       const run = async (): Promise<Record<string, unknown> | undefined> => {
         if (!editorRef.current) throw new Error("The note isn't open.");
@@ -585,7 +596,11 @@ export function NotePane({
         return undefined;
       };
       say("writing");
-      run().then((data) => {
+      const going = d.resume ? runsRef.current.get(d.resume)
+        ?? Promise.reject(new Error("The page was reloaded while it was being written: look at the note before asking again."))
+        : run();
+      runsRef.current.set(d.id, going);
+      going.then((data) => {
         say("done", data?.summary ? { said: String(data.summary) } : data?.not_written
           ? { said: `not written: ${(data.not_written as string[]).join(" · ")}` } : {});
         void sendAck(note.id, d.ack, { ok: true, outline: outlineNow(), data });

@@ -380,6 +380,8 @@ export interface UnitRunDetail {
   /** "write" one part (the default), "all" that is left, "check" answers, the revision
    *  "sheet", or "restore" the version before the last rewrite. */
   action?: "write" | "all" | "check" | "sheet" | "restore";
+  /** Not a new run: the one of this id, still going when its message's time was up. */
+  resume?: string;
 }
 export interface UnitRunState {
   id: string; state: "writing" | "done" | "failed"; error?: string;

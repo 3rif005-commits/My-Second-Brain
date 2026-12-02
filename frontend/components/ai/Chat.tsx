@@ -72,7 +72,7 @@ export interface PanelPrefill { text: string; nonce: number; send?: boolean; ste
 /** No byte from the server for this long in the middle of an answer: it is gone. */
 const SILENCE_MS = 45_000;
 /** How often a long piece of work carries on by itself after one message's time limit. */
-const MAX_CONTINUES = 3;
+const MAX_CONTINUES = 6;
 const CARRY_ON = "[App note, not the student: your work on my last message was cut at the app's time "
   + "limit. Carry on with what is left of it now; don't start over and don't repeat what is done.]";
 
@@ -476,6 +476,7 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
     const assistantId = opts.carry?.assistantId ?? uid();
     let pickedCard: string | null = null;
     let carryOn = false;
+    let carryStep: ChatStep | undefined;
     if (opts.carry) {
       patchItem(assistantId, (it) => it.kind === "assistant"
         ? { ...it, streaming: true, status: "Carrying on…" } : it);
@@ -586,6 +587,7 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
               ? { ...it, suggestions: list } : it);
           } else if (ev.type === "continue_turn") {
             carryOn = true;
+            carryStep = (ev.do as ChatStep | undefined) ?? undefined;   // a part still being written
           } else if (ev.type === "text" && card) {
             // A job that answered in words instead (its plan is already there).
             setItems((prev) => prev.map((it): StreamItem => it.id !== card ? it
@@ -624,12 +626,13 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
             const id = ev.id as string;
             const noteId = ev.note_id as string;
             const action = (ev.action as UnitRunDetail["action"]) ?? "write";
-            patchItem(assistantId, (it) => it.kind === "assistant" ? { ...it, unitRuns: [...(it.unitRuns ?? []),
+            const resume = (ev.resume as string | undefined) || undefined;   // already shown
+            if (!resume) patchItem(assistantId, (it) => it.kind === "assistant" ? { ...it, unitRuns: [...(it.unitRuns ?? []),
               { id, noteId, key: ev.key as string, action, redo: ev.redo === true,
                 summary: ev.summary as string, state: "writing" as const }] } : it);
             if (noteOpsFor(noteId)) {
               window.dispatchEvent(new CustomEvent<UnitRunDetail>(UNIT_RUN_EVENT, { detail: {
-                id, noteId, key: ev.key as string, note: (ev.note as string) ?? "", action,
+                id, noteId, key: ev.key as string, note: (ev.note as string) ?? "", action, resume,
                 ack: ev.ack as string | undefined } }));
             } else {
               const error = "The note is not open here: open it in the workspace and ask again.";
@@ -746,7 +749,7 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
     }
     if (carryOn && (opts.carry?.n ?? 0) < MAX_CONTINUES && !opts.signal?.aborted) {
       await new Promise((r) => setTimeout(r, 60));       // what it did so far is in the list
-      await stream(query, { ...opts, step: undefined, retry: undefined, beforeId: undefined,
+      await stream(query, { ...opts, step: carryStep, retry: undefined, beforeId: undefined,
         carry: { n: (opts.carry?.n ?? 0) + 1, assistantId } });
     }
   }

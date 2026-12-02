@@ -409,3 +409,43 @@ def test_an_undo_tells_what_came_back():
                               {"ok": True, "outline": [{"id": "p9", "depth": 0, "type": "paragraph",
                                                         "text": "Static gain K", "color": "green"}]}, t)
     assert told["back_in_the_note"] == ["[p9] paragraph green: Static gain K"]
+
+
+# ── a part still being written when the message's time is up (live 2026-12-02) ──
+
+@pytest.mark.asyncio
+async def test_a_run_past_the_time_is_waited_for_not_called_done_or_started_again():
+    stream = _Scripted([call("c1", "guide.write", {"part": "all"}), say("All four chapters are written.")])
+    record = TurnRecord()
+    with patch.object(engine, "_plan_rows", return_value=[dict(r) for r in ROWS]):
+        events, _ = await run(stream, [None], turn(guide=True), record=record, can_continue=True,
+                           tool_schemas=[{"name": "guide.write"}])
+    assert record.unfinished and not any(e["type"] == "text" for e in events)
+    step = record.still_running
+    assert step["tool"] == "guide.write" and step["args"]["resume"] == "c1"
+    assert step["args"]["run"]["key"] == "*" and step["args"]["run"]["action"] == "all"
+
+
+@pytest.mark.asyncio
+async def test_the_next_message_waits_for_that_very_run():
+    stream = _Scripted([say("Chapters 1 and 3 are in the note.")])
+    step = {"tool": "guide.write", "args": {"part": "ignored", "resume": "c1", "run": {
+        "key": "*", "action": "all", "summary": "Write the 2 chapters left"}}}
+    written = [{**r, "state": "written" if r["kind"] == "chapter" else r.get("state")} for r in ROWS]
+
+    async def rows(*_a, **_k):
+        return written
+    with patch.object(engine, "_plan_rows", rows):
+        events, _ = await run(stream, [{"ok": True, "outline": OUTLINE, "data": {"written": 2}}], turn(guide=True),
+                           first_call=step, tool_schemas=[{"name": "guide.write"}])
+    asked = next(e for e in events if e["type"] == "unit_solve")
+    assert asked["resume"] == "c1" and asked["key"] == "*" and asked["action"] == "all"
+    assert events[-1]["content"].startswith("Chapters 1 and 3")
+
+
+def test_only_a_run_still_going_is_taken_up_when_carrying_on():
+    step = {"tool": "guide.write", "args": {"resume": "c1", "run": {"key": "2"}}}
+    fresh = {"tool": "guide.write", "args": {"part": "2"}}
+    ask = lambda do, n: engine._first_call(AgentRequest(query="x", messages=[], do=do, continues=n), turn(guide=True), None)  # noqa: E731
+    assert ask(step, 1) and ask(fresh, 0)
+    assert ask(step, 0) is None and ask(fresh, 1) is None

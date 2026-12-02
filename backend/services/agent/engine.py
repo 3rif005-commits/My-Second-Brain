@@ -60,7 +60,7 @@ MAX_TOOL_ROUNDS = 24
 #: stops between rounds, and the page carries on with the rest by itself.
 TURN_SECONDS = 225
 #: How many times one request may carry on.
-MAX_CONTINUES = 3
+MAX_CONTINUES = 6
 #: Waiting for the page to apply one change; for it to write a chapter or a part.
 OP_WAIT = 25
 RUN_WAIT = 200
@@ -190,6 +190,9 @@ class TurnRecord:
         self.failed = ""
         #: The work was cut by a limit; the page asks for the rest.
         self.unfinished = False
+        #: A part the page is still writing (a `do` step that waits for it), when the
+        #: time of this message was up before it landed.
+        self.still_running: dict | None = None
 
     def did(self, call_id: str, tool: str, what: str, *, change: bool = True) -> None:
         self.actions.append({"id": call_id, "tool": tool, "what": what, "change": change})
@@ -894,7 +897,7 @@ async def _routed_turn(request: AgentRequest, user_id: str,
         if items:
             yield _ev({"type": "suggestions", "items": items})
     if record.unfinished:
-        yield _ev({"type": "continue_turn"})
+        yield _ev({"type": "continue_turn", **({"do": record.still_running} if record.still_running else {})})
 
     # What the turn really did: the receipt under the reply, and what the next
     # turn's history says this reply did (never just what it said).
@@ -914,11 +917,13 @@ def _first_call(request: AgentRequest, note_turn, worksheet_turn) -> dict | None
     """The step a tapped suggestion stands for, when the note still has that plan."""
     do = request.do or {}
     tool = str(do.get("tool") or "")
-    if tool not in DO_TOOLS or request.continues or note_turn is None:
+    args = do.get("args")
+    args = args if isinstance(args, dict) else {}
+    # Carrying on, the one step taken up again is the run still being written.
+    if tool not in DO_TOOLS or note_turn is None or bool(request.continues) != bool(args.get("resume")):
         return None
     has_plan = note_turn.guide if tool.startswith("guide.") else worksheet_turn
-    args = do.get("args")
-    return {"tool": tool, "args": args if isinstance(args, dict) else {}} if has_plan else None
+    return {"tool": tool, "args": args} if has_plan else None
 
 
 def _fallbacks(route, policy: dict, user_id: str) -> list[Provider]:
@@ -1731,7 +1736,10 @@ async def _stream_loop(
                                "reason": "no " + what.split(".")[0] + " in this note"})
                     continue
                 try:
-                    if is_guide:
+                    if args.get("resume") and slot["id"].startswith("do-"):
+                        run = note_tools.resumed(args, workspace_note)
+                        told = note_tools._under_way(run["summary"])
+                    elif is_guide:
                         run = note_tools.guide_op(args, guide, tool=tool)
                         told = note_tools._under_way(run["summary"])
                     else:
@@ -1754,6 +1762,18 @@ async def _stream_loop(
                 left = TURN_SECONDS + 20 - (time.monotonic() - started)
                 answer = await _answer_of(ticket, max(20.0, min(float(RUN_WAIT), left)))
                 done, told_text = note_tools.run_result(run, answer, note_turn)
+                if done is None and can_continue:
+                    # Its time is up and it is still being written: the reply carries on
+                    # and waits for that very run. Live 2026-12-02: told "under way", the
+                    # model said "all four chapters are written" and started one again.
+                    record.still_running = {"tool": tool, "args": {
+                        "resume": run.get("resume") or slot["id"],
+                        "run": {k: run.get(k) for k in ("key", "note", "redo", "action", "summary")}}}
+                    _answer(slot, told_text)
+                    record.did(slot["id"], tool, f"{run['summary']} (still being written)")
+                    record.unfinished = True
+                    record.final_text = ""
+                    return
                 if done is not False:
                     rows = await _plan_rows(workspace_note, user_id)
                     if rows and is_guide:
