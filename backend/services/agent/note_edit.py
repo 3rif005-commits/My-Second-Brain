@@ -260,6 +260,27 @@ def _section(turn: NoteTurn, args: dict, ids: list[str], verb: str) -> bool:
 
 def _where(turn: NoteTurn, args: dict, *, need: bool) -> dict:
     out = {}
+    place = str(args.get("place") or "").strip().lower()
+    of = args.get("of")
+    if str(of or "").strip().lower() in ("", "note", "the note", "page", "start", "end", "start of note", "end of note"):
+        of = None
+    if place in ("start", "end", "top", "bottom") and of in (None, ""):
+        args = {**args, "after": "start" if place in ("start", "top") else "end"}
+    elif place in ("start", "end", "top", "bottom"):
+        # "The end of" a block is in it; "the start of" it, before what is in it.
+        i = turn.index(find(turn, of)[0])
+        if place in ("end", "bottom"):
+            args = {**args, "inside": of}
+        elif turn.under(i):
+            args = {**args, "before": str(turn.outline[i + 1]["id"])}
+        else:
+            args = {**args, "after" if turn.outline[i].get("type") == "heading" else "inside": of}
+    elif place in ("inside", "in", "into"):
+        args = {**args, "inside": of}
+    elif place in ("before", "above"):
+        args = {**args, "before": of}
+    elif of not in (None, "") or place in ("after", "below", "under"):
+        args = {**args, "after": of}
     for side in ("inside", "before", "after"):
         v = args.get(side)
         if v in (None, ""):
@@ -274,7 +295,7 @@ def _where(turn: NoteTurn, args: dict, *, need: bool) -> dict:
             out[side] = ids[-1] if side == "after" else ids[0]
         break
     if need and not out:
-        raise NoteOpError("Say where: `after`, `before` or `inside` a block (its id), or after: \"start\" / \"end\".")
+        raise NoteOpError("Say where: `place` (before, after or inside) and `of` (a block's id), or place: start / end.")
     return out
 
 
@@ -303,14 +324,15 @@ def _these(turn: NoteTurn, ids: list[str]) -> str:
 # ── the tools ───────────────────────────────────────────────────────────────
 
 _IDS = {"type": "array", "items": {"type": "string"},
-        "description": "block ids from the outline. Also: \"id1..id2\" (a run), \"all h2\", \"all bullets\", "
+        "description": "block ids from the outline. Also: \"id1..id2\" (a run), \"all\" (the whole note), \"all h2\", \"all bullets\", "
                        "\"all callouts\", \"all images\", \"all empty\"…, \"selection\""}
 _WITHIN = {"type": "string", "description": "optional: a heading's id; \"all …\" means in that section only"}
 _SECTION = {"type": "boolean", "description": "for headings: true = the whole section under it too, false = its line only"}
-_AFTER = {"type": "string", "description": "block id, or start / end of the note"}
-_BEFORE = {"type": "string", "description": "block id"}
-_INSIDE = {"type": "string", "description": "block id: into that toggle, callout or list item, or at the end of that "
-                                            "heading's section"}
+_PLACE = {"type": "string", "enum": ["before", "after", "inside", "start", "end"],
+          "description": "before / after the block `of`, at its level (after a heading: right under its title). inside `of`: "
+                         "SUB-items of a list item; content of a toggle, callout or column; the END of a heading's section. "
+                         "start / end of the whole note"}
+_OF = {"type": "string", "description": "the block's id"}
 _COLOR = {"type": "string", "description": "gray, brown, red, orange, yellow, green, blue, purple, pink, or default (none)"}
 _FLAG = {"type": "boolean"}
 _REF = {"type": "array", "items": {"type": "string"}}
@@ -379,10 +401,10 @@ SCHEMAS: list[dict] = [
          "header_row": _FLAG, "header_column": _FLAG, "transpose": _FLAG},
          "required": ["id"]}},
     {"name": "note.insert",
-     "description": "Add NEW blocks to the note. Say where: after, before or inside a block.",
+     "description": "Add NEW blocks to the note, at a place.",
      "input_schema": {"type": "object", "properties": {
-         "html": {"type": "string", "description": "the new blocks, in this app's html"},
-         "after": _AFTER, "before": _BEFORE, "inside": _INSIDE}, "required": ["html"]}},
+         "place": _PLACE, "of": _OF,
+         "html": {"type": "string", "description": "the new blocks, in this app's html"}}, "required": ["place", "html"]}},
     {"name": "note.replace",
      "description": "Rewrite the content of a block (or, with `through`, of a run of blocks; with section: true, of a heading's "
                     "whole section). For a change of look, words, table cells or place use the other tools: they keep the rest.",
@@ -395,10 +417,10 @@ SCHEMAS: list[dict] = [
      "description": "Remove blocks (with what is nested in them). Any number in one call.",
      "input_schema": {"type": "object", "properties": {"ids": _IDS, "within": _WITHIN, "section": _SECTION}, "required": ["ids"]}},
     {"name": "note.move",
-     "description": "Move blocks, unchanged, after / before / inside another block, in the order given. Without a place: they "
+     "description": "Move blocks, unchanged, to a place, in the order given. Without a place: they "
                     "are put in the order given, in the places they have now (sort, swap, reverse). copy: true duplicates.",
      "input_schema": {"type": "object", "properties": {
-         "ids": _IDS, "section": _SECTION, "after": _AFTER, "before": _BEFORE, "inside": _INSIDE,
+         "ids": _IDS, "section": _SECTION, "place": _PLACE, "of": _OF,
          "copy": {"type": "boolean", "description": "true: a copy goes there (right below when no place is given)"}}, "required": ["ids"]}},
     {"name": "note.wrap",
      "description": "Put existing blocks, kept as they are, in a box around them, or take them out of one: a callout, a toggle, a toggle "
@@ -415,7 +437,7 @@ SCHEMAS: list[dict] = [
      "input_schema": {"type": "object", "properties": {
          "kind": {"type": "string", "enum": ["mermaid", "html"]},
          "code": {"type": "string", "description": "the Mermaid source or the whole page, as is"},
-         "title": {"type": "string"}, "after": _AFTER, "before": _BEFORE, "inside": _INSIDE,
+         "title": {"type": "string"}, "place": _PLACE, "of": _OF,
          "replace": {"type": "string", "description": "block id to replace instead"}}, "required": ["kind", "code"]}},
     {"name": "note.read",
      "description": "Read blocks of the note in full, as html in the form you write (a heading: its whole section). Only "
@@ -441,7 +463,7 @@ PICK THE TOOL BY WHAT CHANGES, and give it every block at once:
   icon, language, caption, size): note.format. "Titles in blue": ids ["all h2"].
 - some words (replace, remove, bold, colour, highlight, link): note.text. Everywhere or in `ids`.
 - a table's cells, rows, columns, order, colours: note.table.
-- place or order: note.move (after / before / inside; a list of ids without a place = that order).
+- place or order: note.move (a list of ids without a place = that order).
 - a box AROUND blocks (callout, toggle, columns), or out of one: note.wrap. "Turn this into a
   callout / a quote / a list / a toggle": note.format with its type.
 - new content: note.insert. A rewritten text: note.replace. Gone: note.delete.
@@ -755,7 +777,7 @@ def execute(tool: str, args: dict, turn: NoteTurn, worksheet: Any = None) -> tup
         where = _where(turn, args, need=False)
         section = _section(turn, args, ids, "copy" if copy else "move")
         if not where and not copy and len(ids) < 2:
-            raise NoteOpError("Say where: `after`, `before` or `inside` a block, or after: \"start\" / \"end\".")
+            raise NoteOpError("Say where: `place` (before, after or inside) and `of` (a block's id), or place: start / end.")
         what = f"{'copy' if copy else 'move'} {_these(turn, ids)}" + (
             f" {_place(turn, where)}" if where else "" if copy else " into this order")
         return what, {"action": "move", "ids": ids, **where, **({"section": True} if section else {}), **({"copy": True} if copy else {})}

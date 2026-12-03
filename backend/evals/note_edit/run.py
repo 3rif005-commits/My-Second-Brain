@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 from evals.note_edit.cases import CASES
+from evals.note_edit import hard  # noqa: F401 (adds its cases)
 from evals.note_edit.lab import provider_named, registry, run_case
 
 

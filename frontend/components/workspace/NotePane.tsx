@@ -681,7 +681,8 @@ export function NotePane({
           }
         } catch (e) { r = { ok: false, error: e instanceof Error ? e.message : "It could not be applied." }; }
         finally { setTimeout(() => { applyingRef.current = false; }, 400); }
-        if (!quiet) announce(op.id, r.ok ? "applied" : "failed", r.error);
+        // Nothing to change: no line for it in the chat.
+        if (!quiet) announce(op.id, r.ok && !r.data?.unchanged ? "applied" : "failed", r.error);
         void sendAck(note.id, op.ack, { ...r, ...(op.action === "read" ? {} : { outline: outlineNow() }) });
         return r;
       },

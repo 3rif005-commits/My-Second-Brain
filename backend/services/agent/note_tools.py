@@ -752,6 +752,22 @@ LANDED_LINES = 40
 READ_CAP = 14_000
 
 
+def _around(turn: NoteTurn, roots: set[str]) -> str:
+    """What is just above and below blocks that were put somewhere, so that a wrong place shows."""
+    ids = [str(b.get("id")) for b in turn.outline]
+    at = [i for i, b in enumerate(ids) if b in roots]
+    if not at or at[-1] - at[0] > 60:
+        return ""
+    end = at[-1] + turn.under(at[-1])
+    def name(i: int) -> str:
+        return re.sub(r"^\s+", "", _line(turn.outline[i], 50))
+    first, depth = at[0], int(turn.outline[at[0]].get("depth") or 0)
+    above = f"right after {name(first - 1)}" if first else "at the top of the note"
+    below = f", right before {name(end + 1)}" if end + 1 < len(ids) else ", at the end of the note"
+    parent = next((i for i in range(first - 1, -1, -1) if int(turn.outline[i].get("depth") or 0) < depth), None)
+    return above + below + (f"; inside {name(parent)}" if parent is not None else "")
+
+
 def applied(op: dict, answer: dict, turn: NoteTurn) -> dict:
     """What the model is told once the browser has applied a change: what it did and
     the blocks it made, with their ids — the next change needs them."""
@@ -763,6 +779,9 @@ def applied(op: dict, answer: dict, turn: NoteTurn) -> dict:
         more = len(html) - READ_CAP
         return {"html": html[:READ_CAP], **({"more": f"{more} characters not shown: read it in "
                                              "smaller parts (a section at a time)."} if more > 0 else {})}
+    data = dict(answer.get("data") or {})
+    if data.pop("unchanged", None):
+        return {"status": "no change needed: the note is like that already", "asked": op["summary"], **data}
     out: dict = {"done": op["summary"], "status": "applied in the note"}
     landed = [str(x) for x in answer.get("landed") or []]
     if landed:
@@ -781,8 +800,9 @@ def applied(op: dict, answer: dict, turn: NoteTurn) -> dict:
         out["now_in_the_note"] = lines[:LANDED_LINES]
         if len(lines) > LANDED_LINES:
             out["and"] = f"{len(lines) - LANDED_LINES} more blocks"
-    if answer.get("data"):
-        out.update({k: v for k, v in answer["data"].items() if k not in out})
+        if op["action"] in ("insert", "move") and op.get("set") is None:
+            out["where"] = _around(turn, roots)
+    out.update({k: v for k, v in data.items() if k not in out})
     if op["action"] == "undo":
         # What came back, as it is now: the reply said "restored as a green quote" of a
         # plain line (live 2026-12-02).

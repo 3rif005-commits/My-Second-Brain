@@ -126,7 +126,7 @@ export class NoteRunner {
     reconcile(this.ed, r.doc);
     const after = this.ed.document;
     if (after === before || JSON.stringify(after) === JSON.stringify(before)) {
-      throw new EditError("Nothing changed: the note is like that already.");
+      return { ok: true, landed: [], data: { ...r.data, unchanged: true } };
     }
     const landed = r.landed.filter((id) => locate(after, id));
     if (r.landed.length && !landed.length) throw new EditError("The editor did not take it.");

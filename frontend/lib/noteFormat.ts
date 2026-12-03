@@ -175,13 +175,15 @@ function change(doc: Block[], id: string, set: FormatSet): { doc: Block[]; ids: 
     throw new EditError(`${name(b)} can't become ${NAMES[want] ?? want} by itself: write the new form with note.replace`);
   }
   const next = retype(b, want, set);
-  let out = put([next]);
+  // Made a toggle heading: its section is found while it is still a plain one.
+  const opens = want === "heading" && set.toggle === true && b.type !== "toggleListItem" && !(b.type === "heading" && b.props?.isToggleable);
+  let out = put([opens ? { ...next, props: { ...next.props, isToggleable: false } } : next]);
   const kids: Block[] = b.children ?? [];
   // Only lists and toggles show what is under them; a heading only when it is a toggle.
   const shows = LISTS.has(want) || (want === "heading" && next.props.isToggleable);
   const showed = LISTS.has(b.type) || (b.type === "heading" && b.props?.isToggleable);
   if (kids.length && showed && !shows) out = { ...out, doc: release(out.doc, id) };
-  if (want === "heading" && set.toggle === true && !kids.length) out = { ...out, doc: adopt(out.doc, id) };
+  if (opens) out = { ...out, doc: adopt(out.doc, id) };
   return out;
 }
 
@@ -214,11 +216,12 @@ function paintOwn(b: Block, kind: "textColor" | "backgroundColor", value: string
   return { ...b, props: { ...b.props, [kind]: value }, ...(all ? { content: inlineSet(b.content, kind, null) } : {}) };
 }
 
-function paint(b: Block, kind: "textColor" | "backgroundColor", value: string): Block | string {
+function paint(b: Block, kind: "textColor" | "backgroundColor", value: string, told?: string[]): Block | string {
   if (b.type === "callout") {
     if (kind === "backgroundColor") {
       const was = String(b.props?.calloutType ?? "NOTE");
       // Its colour is its kind: the kind that has this colour, with the icon it had.
+      if (told && KIND_OF_COLOR[value]) told.push(`a callout's colour is its kind: ${value} is the kind ${KIND_OF_COLOR[value]}. The box is ${value} now, with the icon it had: done.`);
       return { ...b, props: { ...b.props, calloutType: KIND_OF_COLOR[value] ?? was, calloutIcon: b.props?.calloutIcon || ICON_OF_KIND[was] || "" } };
     }
     return { ...b, children: (b.children ?? []).map((c: Block) => { const r = paint(c, kind, value); return typeof r === "string" ? c : r; }) };
@@ -264,6 +267,7 @@ const WHAT: [keyof FormatSet, (b: Block) => boolean, string][] = [
 export function formatBlocks(doc: Block[], ids: string[], set: FormatSet, section = false): Edited {
   const out: Out = { doc, landed: [], skipped: [] };
   let todo: string[] = [];
+  const told: string[] = [];
   const s: FormatSet = { ...set };
   // A section made collapsible, or given a level: its heading's business alone.
   const whole = section && s.toggle === undefined && s.level === undefined && s.type !== "heading" && s.type !== "toggle";
@@ -322,7 +326,7 @@ export function formatBlocks(doc: Block[], ids: string[], set: FormatSet, sectio
         } else if (b.type === "toggleListItem") out.doc = release(editBlock(out.doc, one, (x) => retype(x, "paragraph", {})), one);
       }
       if (s.text_color) set1((b) => paint(b, "textColor", s.text_color!));
-      if (s.background) set1((b) => paint(b, "backgroundColor", s.background!));
+      if (s.background) set1((b) => paint(b, "backgroundColor", s.background!, told));
       if (s.align) set1((b) => align(b, s.align!));
       if (!s.type && s.callout) set1((b) => (b.type === "callout" ? { ...b, props: { ...b.props, calloutType: s.callout, ...(s.icon === undefined && b.props?.calloutIcon && Object.values(ICON_OF_KIND).includes(b.props.calloutIcon) ? { calloutIcon: "" } : {}) } } : "only a callout has a kind"));
       if (s.icon !== undefined && s.type !== "callout") set1((b) => (b.type === "callout" ? { ...b, props: { ...b.props, calloutIcon: s.icon } } : "only a callout has an icon"));
@@ -341,7 +345,8 @@ export function formatBlocks(doc: Block[], ids: string[], set: FormatSet, sectio
   }
   if (!out.landed.length && out.skipped.length) throw new EditError([...new Set(out.skipped.map((x) => x.replace(/^\w+: /, "")))].join("; ")
     + (out.skipped.some((x) => /note\.|\(type/.test(x)) ? "." : ". There is no other way here: leave it as it is and tell the student."));
-  return { doc: tidy(out.doc), landed: out.landed, ...(out.skipped.length ? { data: { could_not_change: out.skipped.slice(0, 8), so: "the others are done; leave these as they are and tell the student why" } } : {}) };
+  const data = { ...(told.length ? { note: told[0] } : {}), ...(out.skipped.length ? { could_not_change: out.skipped.slice(0, 8), so: "the others are done; leave these as they are and tell the student why" } : {}) };
+  return { doc: tidy(out.doc), landed: out.landed, ...(Object.keys(data).length ? { data } : {}) };
 }
 
 function sized(b: Block, percent: number): Block | string {

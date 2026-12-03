@@ -54,7 +54,47 @@ PLAIN = (
     "<ul><li>Zebra</li><li>apple</li><li>Mango</li></ul>"
 )
 
-FIXTURES = {"os": OS, "plain": PLAIN}
+def _guide() -> str:
+    """A long study guide like the app's own: the outline cuts its texts, so the chat
+    must aim well without reading it all."""
+    def para(a: str) -> str:
+        return (f"<p>{a} The details matter for the exam, since the same idea comes back in every exercise of this "
+                f"chapter and in the projects, with other numbers and another wording each time it is asked.</p>")
+    return (
+        '<div data-type="callout" data-callout-type="OVERVIEW"><p>This guide covers sensors, signals and filters.</p></div>'
+        "<h2>1. Sensors</h2>"
+        + para("A sensor turns a physical quantity into a voltage.")
+        + "<h3>1.1 Thermistors</h3>" + para("A thermistor changes its resistance with temperature.")
+        + '<div data-type="math">R = R_0 e^{\\beta (1/T - 1/T_0)}</div>'
+        '<div data-type="callout" data-callout-type="WARNING"><p>Self-heating adds an error of 0.5 degC.</p></div>'
+        "<h3>1.2 Strain gauges</h3>" + para("A strain gauge stretches with the part it is glued on.")
+        + "<table><tr><th>Gauge</th><th>Factor</th><th>Price</th></tr><tr><td>Foil</td><td>2.0</td><td>3 EUR</td></tr>"
+        "<tr><td>Silicon</td><td>120</td><td>25 EUR</td></tr><tr><td>Wire</td><td>2.1</td><td>5 EUR</td></tr></table>"
+        '<details><summary>Worked example: bridge</summary><p>The bridge output is 2 mV per volt.</p>'
+        "<ol><li>Find the gain.</li><li>Find the offset.</li></ol></details>"
+        "<h2>2. Signals</h2>" + para("A signal carries the information in time.")
+        + "<h3>2.1 Sampling</h3>" + para("Sampling reads the signal at fixed times.")
+        + '<div data-type="callout" data-callout-type="FORMULA"><p>fs must be above 2 fmax.</p></div>'
+        '<pre><code class="language-python">fs = 1000\nt = [n / fs for n in range(fs)]</code></pre>'
+        '<div data-type="columns"><div data-type="column"><p>Analog is continuous.</p></div>'
+        '<div data-type="column"><p>Digital is sampled.</p></div></div>'
+        "<h3>2.2 Aliasing</h3>" + para("Aliasing folds high frequencies onto low ones.")
+        + '<div data-type="callout" data-callout-type="WARNING"><p>An alias can not be removed afterwards.</p></div>'
+        "<ul><li>Choose fs first<ul><li>then the filter</li></ul></li><li>Check the spectrum</li></ul>"
+        "<h2>3. Filters</h2>" + para("A filter keeps a band and removes the rest.")
+        + "<h3>3.1 RC low-pass</h3>" + para("The RC low-pass is the simplest filter.")
+        + '<div data-type="math">f_c = \\frac{1}{2\\pi R C}</div>'
+        + embed({"type": "image", "props": {"url": "https://example.com/rc.png", "caption": "RC circuit", "previewWidth": 500}})
+        + "<h3>3.2 Second order</h3>" + para("A second order filter has a steeper slope.")
+        + "<blockquote>A filter is a compromise.</blockquote>"
+        '<div data-type="callout" data-callout-type="WARNING"><p>A high Q rings.</p></div>'
+        '<details><summary><h3>3.3 Exercises</h3></summary><ul><li><input type="checkbox">Cutoff of 1 k and 100 nF</li>'
+        '<li><input type="checkbox">Slope in dB per decade</li></ul></details>'
+        "<h2>4. Glossary</h2><ul><li>Gain: output over input</li><li>Alias: false frequency</li><li>Cutoff: the -3 dB point</li></ul>"
+    )
+
+
+FIXTURES = {"os": OS, "plain": PLAIN, "guide": _guide()}
 
 
 def inline_text(content) -> str:

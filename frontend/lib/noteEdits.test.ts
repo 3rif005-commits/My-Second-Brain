@@ -171,6 +171,9 @@ describe("sections, toggles and boxes", () => {
     await format([id("A")], { toggle: true, level: 2 }, true);                 // "section" said too
     expect(tree().slice(0, 5)).toEqual(["h2> A", "  p a1", "  h3 A.1", "  p a2", "h2 B"]);
     await format([id("A")], { toggle: false });
+    await format([id("A")], { type: "heading", toggle: true });                // its type said too
+    expect(tree().slice(0, 5)).toEqual(["h2> A", "  p a1", "  h3 A.1", "  p a2", "h2 B"]);
+    await format([id("A")], { toggle: false });
     await format([id("A")], { type: "toggle" });
     expect(tree()[0]).toBe("h2> A");
   });
@@ -234,7 +237,9 @@ b</code></pre><blockquote>q</blockquote>`));
     expect(doc().find((b) => words(b) === "plain")!.props.textAlignment).toBe("center");
   });
   it("nothing to change is said, never claimed", async () => {
-    await expect(format([id("plain")], { text_color: "default" })).rejects.toThrow(/Nothing changed/);
+    const n = lab.runner.changes.length;
+    expect((await format([id("plain")], { text_color: "default" })).data).toEqual({ unchanged: true });
+    expect(lab.runner.changes).toHaveLength(n);                                // nothing to take back
   });
 });
 

@@ -108,6 +108,29 @@ def test_moving_says_where():
         run("note.move", ids=["000000a2"])
 
 
+@pytest.mark.parametrize("args, want", [
+    ({"place": "before", "of": "000000a3"}, {"before": "a3"}), ({"place": "after", "of": "[000000a3]"}, {"after": "a3"}),
+    ({"place": "inside", "of": "000000b2"}, {"inside": "b2"}), ({"place": "end"}, {"after": "end"}), ({"place": "start"}, {"after": "start"}),
+    ({"place": "end", "of": "000000a1"}, {"inside": "a1"}), ({"place": "start", "of": "000000a1"}, {"after": "a1"}),
+    ({"place": "start", "of": "000000b1"}, {"before": "b2"}), ({"place": "end", "of": "note"}, {"after": "end"}),
+    ({"after": "000000a2"}, {"after": "a2"}), ({"of": "000000a2"}, {"after": "a2"}),
+])
+def test_a_place_however_it_is_said(args, want):
+    op = run("note.insert", html="<p>x</p>", **args)
+    got = {k: (op[k][6:8] if op[k] not in ("start", "end") else op[k]) for k in ("before", "after", "inside") if k in op}
+    assert got == want
+
+
+def test_the_result_says_where_it_landed_and_when_nothing_had_to_change():
+    t = turn()
+    op = {"action": "insert", "summary": "add", "after": t.outline[6]["id"]}
+    after = t.outline[:7] + [B(0xd1, 1, "bulletListItem", "NTFS")] + t.outline[7:]
+    told = note_tools.applied(op, {"ok": True, "landed": [after[7]["id"]], "outline": after}, t)
+    assert told["where"] == "right after [000000b2] bullet: FAT, right before [000000b3] bullet: ext4; inside [000000b1] h2 toggle: Files"
+    told = note_tools.applied({"action": "format", "summary": "x"}, {"ok": True, "landed": [], "data": {"unchanged": True}}, t)
+    assert told["status"].startswith("no change needed")
+
+
 def test_words():
     op = run("note.text", find="memory", replace="RAM", whole_word=False)
     assert op["text"] == {"find": "memory", "replace": "RAM", "wholeWord": False} and "ids" not in op
