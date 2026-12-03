@@ -174,6 +174,16 @@ _OFFER = re.compile(r"\b(?:if you|would you|do you want|shall i|want me to|let m
                     r"once you|when you)\b", re.I)
 
 
+#: A call written as words ("[tool: undefined]", live with Qwen 2026-12-03): nothing ran.
+_WORDS_FOR_CALL = re.compile(r"\s*(?:\[tools?\b[^\]\n]*\]|</?tool_call>|<function=[\w.]+>.*|"
+                             r"\{\s*\"name\"\s*:\s*\"[\w.]+\"\s*,\s*\"(?:arguments|parameters)\".*\})\s*", re.S)
+
+
+def written_call(text: str) -> bool:
+    """The whole reply is a tool call the model wrote out instead of making."""
+    return bool((text or "").strip()) and bool(_WORDS_FOR_CALL.fullmatch(text))
+
+
 def claims_action(text: str) -> bool:
     return bool(CLAIM.search(text or ""))
 
@@ -1452,6 +1462,14 @@ async def _stream_loop(
                     yield _ev({"type": "retract", "chars": len(text)})
                     turn_text = turn_text[:len(turn_text) - len(text)]
                 _take_back(text, CUT_NUDGE)
+                continue
+            if empties < 2 and more and written_call(text):
+                empties += 1
+                force = True
+                logger.info("chat %s round %d: a call written as words; sent back", tag, round_index + 1)
+                yield _ev({"type": "retract", "chars": len(text)})
+                turn_text = turn_text[:len(turn_text) - len(text)]
+                _take_back("", NO_REPLY_NUDGE)
                 continue
             if may_change and not record.changed and nudges < 2 and more and claims_action(text):
                 # Says it acted; did nothing. Take the words back; now a call is required.

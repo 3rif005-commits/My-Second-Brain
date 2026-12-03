@@ -407,6 +407,26 @@ b</code></pre><blockquote>q</blockquote>`));
 });
 
 describe("undo and redo", () => {
+  it("a block deleted in an earlier request and written again: told to undo it, once", async () => {
+    await load("<p>one</p><blockquote>A filter is a compromise.</blockquote><p>three</p>");
+    await run({ action: "delete", ids: [of("quote")[0].id], turn: "t1" });
+    const again = { action: "insert" as const, after: "end", html: "<blockquote>A filter is a compromise.</blockquote>" };
+    await expect(run({ ...again, turn: "t2" })).rejects.toThrow(/note\.undo with change "c1"/);
+    await run({ action: "undo", change: "c1", turn: "t2" });
+    expect(tree()).toEqual(["p one", "quote A filter is a compromise.", "p three"]);
+    await run({ ...again, turn: "t3" });                                        // another one, wanted
+    expect(of("quote")).toHaveLength(2);
+  });
+  it("one of several deleted blocks: told where it stood; deleted and written again in one request: a move", async () => {
+    await load("<p>one</p><p>two two</p><p>three</p>");
+    const where = id("one").slice(0, 8);
+    await run({ action: "delete", ids: [id("two"), id("three")], turn: "t1" });
+    await expect(run({ action: "insert", after: "end", html: "<p>three</p>", turn: "t2" })).rejects.toThrow(/You deleted that/);
+    await expect(run({ action: "insert", after: "end", html: "<p>two two</p>", turn: "t2" })).rejects.toThrow(where);
+    await run({ action: "delete", ids: [id("one")], turn: "t3" });
+    await run({ action: "insert", after: "end", html: "<p>one</p>", turn: "t3" });
+    expect(tree()).toContain("p one");
+  });
   beforeEach(() => load("<h2>A</h2><p>one</p><p>two</p><p>three</p>"));
   const undo = (o: Partial<NoteOp> = {}) => run({ action: "undo", turn: "now", ...o });
 

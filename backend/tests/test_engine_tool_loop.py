@@ -302,6 +302,21 @@ async def test_a_claim_with_no_call_must_call_next():
     assert events[-1]["content"].startswith("I did not add")
 
 
+@pytest.mark.asyncio
+async def test_a_call_written_as_words_is_taken_back_and_made():
+    # Live with Qwen 2026-12-03: "make all the paragraphs gray" answered "[tool: undefined]".
+    client = _Scripted([say("[tool: undefined]"), say("All three are gray.")])
+    with patch.object(engine, "stream_agent", client):
+        events = [e async for e in _stream_loop(
+            _provider(), messages_payload=[{"role": "user", "content": "make them gray"}],
+            tool_schemas=[{"name": "note.format"}], tier=Tier.INTERNAL_API, user_id="u1",
+            tool_calls_made=0)]
+    assert client.forced == [False, True]
+    assert [e["chars"] for e in events if e["type"] == "retract"] == [len("[tool: undefined]")]
+    assert engine.written_call('{"name": "note.read", "arguments": {}}')
+    assert not engine.written_call("Done: [tool: undefined] is gone.")
+
+
 def test_an_announced_step_is_told_from_an_offer():
     assert engine.announces_step("The figure is in. Now I'll make the sentence a red quote.")
     assert engine.announces_step("Let me check the source pages for the third style.")

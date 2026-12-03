@@ -36,9 +36,16 @@ export interface Change {
 
 const KEPT_CHANGES = 60;
 
+/** A block's words, its inner blocks' too. */
+function said(b: Block): string {
+  const own = (c: unknown): string => Array.isArray(c) ? c.map((x: Block) => x?.text ?? (x?.props?.latex || own(x?.content))).join("") : "";
+  return [own(b.content), ...(b.children ?? []).map(said)].join(" ").replace(/\s+/g, " ").trim();
+}
+
 export class NoteRunner {
   changes: Change[] = [];
   private count = 0;
+  private told = new Set<string>();
   constructor(private ed: RunnerEditor) {}
 
   /** The blocks of the last changes still standing (the tint). */
@@ -77,6 +84,27 @@ export class NoteRunner {
     return null;
   }
 
+  /** "Bring the quote back", done by writing it again: it has a place, a look and an id to come back to. */
+  private cameBack(op: NoteOp, blocks: Block[]): void {
+    const words = blocks.map(said).filter(Boolean);
+    const name = words.join("\n");
+    if (name.length < 4 || this.told.has(name)) return;
+    for (const c of [...this.changes].reverse()) {
+      if (c.undone || c.turn === (op.turn || op.id) || c.op.action !== "delete") continue;
+      const gone: Block[] = [];
+      walk(c.before, (b, parents) => { if (!parents.some((p) => gone.includes(p)) && said(b) && !find(c.after, b.id) && !find(this.ed.document, b.id)) gone.push(b); });
+      if (!words.every((w) => gone.some((g) => said(g) === w))) continue;
+      this.told.add(name);                                  // said once: after that it is what they want
+      const first = gone.find((g) => words.includes(said(g)))!;
+      const at = locate(c.before, first.id)!;
+      const near = at.at ? at.list[at.at - 1] : undefined;
+      throw new EditError(gone.length === words.length
+        ? `You deleted that in an earlier request (change ${c.key}). To put it back as it was, where it was: note.undo with change "${c.key}".`
+        : `You deleted that in an earlier request, with other blocks. Put it back where it was: ${near ? `after ${String(near.id).slice(0, 8)} (“${said(near).slice(0, 40)}”)`
+          : "at the start of where it was"}.`);
+    }
+  }
+
   private async edit(doc: Block[], op: NoteOp): Promise<Edited> {
     const named = op.ids ?? (op.target ? (op.through ? runOf(doc, op.target, op.through).map((b) => b.id) : [op.target]) : []);
     // A column moved, boxed or rewritten: what is in it.
@@ -97,6 +125,7 @@ export class NoteRunner {
       case "insert": {
         const blocks = await this.ed.parse(op.html ?? "", op);
         if (!blocks.length) throw new EditError("Nothing could be added.");
+        this.cameBack(op, blocks);
         return insertBlocks(this.ed.document, this.where(op) ?? "end", blocks);
       }
       case "replace": {
