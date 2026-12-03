@@ -336,27 +336,25 @@ CH = ('<h2 data-unit="1">C</h2><h3 data-anchor="1:p:2" data-unit="1.1">A</h3><p>
       '<h3 data-anchor="1:p:4" data-unit="1.2">B</h3><p>b</p>')
 
 
-def test_a_figure_goes_at_the_end_of_the_section_anchored_before_it():
-    html, n = g.place_figures(CH, {1: {2, 3, 4, 5}}, [FIG3, FIG5, FIG9])
-    assert n == 2                                            # p. 9 is another chapter's
-    a, b = html.split('<h3 data-anchor="1:p:4"')
-    assert "f3.png" in a and "f5.png" in b and "f9.png" not in html
-    assert '<figure><img src="https://s.test/f3.png?t=a&amp;b=c" alt="Example 1 – &quot;first' in a
-    assert "<figcaption>Example 1 – \"first-order\" (p. 3)</figcaption>" in a
-    again, m = g.place_figures(html, {1: {2, 3, 4, 5}}, [FIG3, FIG5])
-    assert m == 0 and again == html                          # a redo never doubles them
+def test_the_writer_is_given_its_pages_figures_and_places_them_itself():
+    mine, text = g.offered({1: {2, 3, 4, 5}}, [FIG3, FIG5, FIG9])
+    assert mine == [FIG3, FIG5] and not text                 # p. 9 is another chapter's
+    note = g.figure_note(mine, text)
+    assert "1. (source 1, page 3)" in note and "2. (source 1, page 5)" in note
+    html = ('<p>a</p><figure data-fig="1"><figcaption>See the <b>63 %</b> point</figcaption></figure><p>b</p>'
+            '<figure data-fig="1"></figure><figure data-fig="8"></figure><img src="made-up">')
+    out, used = g.use_figures(html, mine)
+    assert used == 1 and out.count("<img") == 1 and "data-fig" not in out and "made-up" not in out
+    assert out.index("<p>a</p>") < out.index("f3.png") < out.index("<p>b</p>")     # where it was put
+    assert "<figcaption>See the 63 % point (p. 3)</figcaption>" in out
+    assert g.use_figures("<p>a</p>", mine) == ("<p>a</p>", 0)  # none chosen: none dropped in
 
 
-def test_a_document_figure_follows_its_section_anchor_within_reach():
-    html = '<h3 data-anchor="1:s:4">A</h3><p>a</p>'
-    near = {"source": 1, "kind": "s", "pos": 6, "url": "u1", "caption": "c"}
-    far = {"source": 1, "kind": "s", "pos": 40, "url": "u2", "caption": "c"}
-    out, n = g.place_figures(html, {}, [near, far])
-    assert n == 1 and "u1" in out and "u2" not in out
-
-
-def test_no_anchor_no_figure():
-    assert g.place_figures("<h2>C</h2><h3>A</h3>", {1: {3}}, [FIG3]) == ("<h2>C</h2><h3>A</h3>", 0)
+def test_a_figure_is_sized_to_be_read_not_to_fill_the_page():
+    assert 'width="280"' in g.figure_html({**FIG3, "width": g.figure_width([0, 0, 156, 155])})
+    assert g.figure_width([0, 0, 800, 250]) == 640                  # wide: the note's width
+    assert g.figure_width([0, 0, 100, 300]) == 126                  # tall: by its height
+    assert g.figure_note([], False) == ""
 
 
 def test_a_blank_picture_is_not_put_in_the_guide(monkeypatch):
@@ -374,8 +372,8 @@ def test_a_blank_picture_is_not_put_in_the_guide(monkeypatch):
         return buf.getvalue()
     monkeypatch.setattr(g, "_flat", {})
     monkeypatch.setattr(storage, "download", lambda p: png(p == "black.png"))
-    html, n = g.place_figures(CH, {1: {2, 3, 4, 5}}, [{**FIG3, "path": "black.png"}, {**FIG5, "path": "ok.png"}])
-    assert n == 1 and FIG5["url"] in html and FIG3["url"] not in html
+    mine, _ = g.offered({1: {2, 3, 4, 5}}, [{**FIG3, "path": "black.png"}, {**FIG5, "path": "ok.png"}])
+    assert [f["url"] for f in mine] == [FIG5["url"]]
 
 
 # ── code and whole slides are not figures (live 2026-12-03, VHDL weeks 6-7) ──
@@ -391,21 +389,18 @@ def test_captions_are_titles_not_numbers_or_code():
     assert not g._is_text("Architecture. A box with inputs A and B.\nThe output is C; it is on the right.")
 
 
-def test_code_pictures_never_take_a_figures_place_and_go_only_where_the_code_is_missing():
-    codes = [{**FIG3, "url": f"https://s.test/c{i}.png", "text": CODE} for i in range(5)]
-    real = {**FIG3, "url": "https://s.test/real.png", "text": ""}
-    html, n = g.place_figures(CH, {1: {2, 3}}, codes + [real])
-    assert "real.png" in html and n == 1 + g.TEXT_PICTURES_PER_SECTION
-    written = CH.replace("<p>a</p>", "<pre>library IEEE; use IEEE.std_logic_1164.all; entity gate is</pre>")
-    html, n = g.place_figures(written, {1: {2, 3}}, codes + [real])
-    assert n == 1 and "c0.png" not in html
+def test_a_picture_of_code_is_content_not_a_figure():
+    mine, text = g.offered({1: {3}}, [{**FIG3, "text": True, "reading": CODE}])
+    assert mine == [] and text
+    note = g.figure_note(mine, text)
+    assert "code block" in note and "data-fig" not in note
 
 
 def test_the_same_figure_on_two_slides_is_shown_once(monkeypatch):
     monkeypatch.setattr(g, "is_blank", lambda p: False)
     monkeypatch.setattr(g, "_same_picture", lambda a, b: True)
-    _, n = g.place_figures(CH, {1: {2, 3, 4, 5}}, [{**FIG3, "path": "a"}, {**FIG5, "path": "b"}])
-    assert n == 1
+    mine, _ = g.offered({1: {2, 3, 4, 5}}, [{**FIG3, "path": "a"}, {**FIG5, "path": "b"}])
+    assert len(mine) == 1
 
 
 def test_a_whole_slide_is_left_out_beside_its_own_figures(monkeypatch):

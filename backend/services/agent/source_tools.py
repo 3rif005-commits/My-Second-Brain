@@ -552,6 +552,7 @@ def insert_table(args: dict, turn: SourceTurn) -> dict:
 
 def insert_figure(args: dict, turn: SourceTurn) -> dict:
     from services.workspace import storage
+    from services.workspace.guide_units import figure_width
     el, source = turn.element(args.get("element_id"))
     if el["element_type"] not in ("image", "formula") or not el.get("image_path"):
         raise SourceToolError("That element is not a figure.")
@@ -559,6 +560,8 @@ def insert_figure(args: dict, turn: SourceTurn) -> dict:
     caption = str(args.get("caption") or "").strip()[:300]
     record = {"kind": "figure", **_source_ref(source), "url": url, "caption": caption,
               "anchor_type": "page", "value": el.get("page"), "label": f"p. {el.get('page')}"}
+    if width := figure_width(el.get("bbox")):
+        record["width"] = width
     extra = {"description": el["description"]} if el.get("description") else {}
     return _insert(record, f"figure, p. {el.get('page')}", **extra)
 
@@ -758,7 +761,10 @@ SCHEMAS: list[dict] = [
             "A table from a source as a real table block. Returns a token.",
             {"element_id": _EL}, ["element_id"]),
     _schema("workspace.insert_figure",
-            "A figure (picture, diagram) from a PDF source, with a page pill. Returns a token.",
+            "A figure (picture, diagram) from a PDF source, with a page pill. Returns a token. "
+            "Choose one that makes the note clearer and put it right after the sentence it "
+            "helps; the caption says what to notice. A picture of code or text is not a figure: "
+            "write its content in the note (a code block, a table, prose).",
             {"element_id": _EL, "caption": _CAPTION}, ["element_id"]),
     _schema("workspace.capture_frame",
             "A still frame from a video source at one moment, with a time pill. Takes up "

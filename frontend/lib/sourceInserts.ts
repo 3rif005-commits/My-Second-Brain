@@ -19,6 +19,8 @@ export interface SourceInsert {
   label?: string;
   url?: string;
   caption?: string;
+  /** How wide a figure is shown, in pixels. */
+  width?: number;
   latex?: string;
   markdown?: string;
   text?: string;
@@ -73,7 +75,8 @@ export function insertBlocks(r: SourceInsert, fallbackNoteId = ""): AnyBlock[] {
     }
     case "figure":
     case "frame":
-      return r.url ? [{ type: "image", props: { url: r.url, caption: r.caption ?? "" } }, ...pill()] : [];
+      return r.url ? [{ type: "image", props: { url: r.url, caption: r.caption ?? "",
+        ...(r.width ? { previewWidth: r.width } : {}) } }, ...pill()] : [];
     case "table": {
       const t = markdownTableToBlock(r.markdown ?? "");
       return t ? [t, ...pill()] : [];

@@ -375,23 +375,41 @@ def load_elements(source_ids: list[str]) -> list[dict]:
 
 # ── the source's figures, in the guide ──────────────────────────────────────
 #
-# A figure read from a source (services/workspace/pictures.py: a chart, a
-# diagram, a photo — not a formula, not a logo) is put into the guide as the
-# picture itself, by code: at the end of the section anchored to its page (a
-# Word/PowerPoint figure: to the section before it). The model writes about it
-# from its reading; the student sees it. No instruction is added to the guide's
-# prompt for this.
+# The writer gets its pages' figures as a numbered list BEFORE it writes, and puts the
+# ones it uses where it explains them, with a caption of its own (live 2026-12-03: put in
+# afterwards by code, they were a pile at the end of a section nobody had written about).
+# A picture of code, text or a table is never a figure: its reading is in the source text
+# and becomes a code block, prose or a table.
 
-#: Pictures of code or text are only a fallback, so few; real figures are what the
-#: student came for (live 2026-12-03: code took the 3 places, the diagrams were left out).
-FIGURES_PER_SECTION = 12
-TEXT_PICTURES_PER_SECTION = 3
+FIGURE_NOTE = """
+
+THE FIGURES OF THIS PART'S PAGES are material for what you write, not decoration:
+{figures}
+
+Choose like a good teacher making notes. Use a figure only where seeing it makes the idea
+clearer than words; leave out one that only repeats what is written or shows little. Put it
+right after the sentence that needs it (inside that toggle if it is there) and make the text
+work with it: say what to look at and what it shows. Don't gather figures at the end of a
+section. To place figure 3, on a line of its own:
+<figure data-fig="3"><figcaption>what to notice in it, in one short line</figcaption></figure>
+Only these numbers exist; each at most once. Never write an <img>."""
+
+TEXT_NOTE = """
+
+CODE, TEXT AND TABLES that were pictures in the source are in the source material above as
+text (often with editor line numbers or fold marks: drop those). They are content, so they
+become part of the note: code you discuss goes in a code block
+(<pre><code class="language-vhdl">…</code></pre>, with its real language), with the lines that
+matter explained beside it; a table becomes a table; plain text becomes your explanation.
+Keep the code that teaches something, whole enough to understand; don't copy the rest."""
+
+#: How wide a figure is shown, in pixels, and the height it stays under.
+MIN_W, MAX_W, MAX_H = 280, 640, 380
+_FIG = re.compile(r'<figure\b[^>]*\bdata-fig="?(\d+)"?[^>]*>(.*?)</figure>'
+                  r'|<figure\b[^>]*\bdata-fig="?(\d+)"?[^>]*/>', re.I | re.S)
+_STRAY = re.compile(r"<img\b[^>]*>", re.I)
 #: A crop this much of its page is the slide itself.
 WHOLE_PAGE = 0.6
-#: A document figure belongs to an anchored section at most this many sections back.
-SECTION_REACH = 6
-_ANY_ANCHOR = re.compile(r'data-anchor="(\d+):([ps]):(\d+)')
-_H3_OPEN = re.compile(r"<h3\b[^>]*>", re.I)
 
 
 _CODE_LINE = re.compile(
@@ -408,18 +426,6 @@ def _is_text(reading: str) -> bool:
     return len(lines) > 1 and sum(bool(_CODE_LINE.search(ln)) for ln in lines) >= 0.6 * len(lines)
 
 
-def _words(text: str) -> set[str]:
-    return {w for w in re.findall(r"[^\W\d]\w+", text.lower())}
-
-
-def _already_written(reading: str, html: str) -> bool:
-    """The chapter has this picture's text as text."""
-    import html as h
-    words = _words(reading)
-    have = _words(h.unescape(re.sub(r"<[^>]+>", " ", html)))
-    return bool(words) and len(words & have) >= 0.85 * len(words)
-
-
 def _caption(reading: str) -> str:
     t = reading.strip()
     if t.startswith("|"):                           # a table's reading: its column names
@@ -434,6 +440,16 @@ def _caption(reading: str) -> str:
             if len(cap) >= 25:
                 break
     return cap if len(cap) <= 140 else cap[:137].rsplit(" ", 1)[0] + "…"
+
+
+def figure_width(bbox) -> int:
+    """Big enough to read its labels, never taller than a third of a screen or so."""
+    if not bbox or len(bbox) != 4:
+        return 0
+    w, h = float(bbox[2]) - float(bbox[0]), float(bbox[3]) - float(bbox[1])
+    if w <= 0 or h <= 0:
+        return 0
+    return int(min(max(MIN_W, min(MAX_W, w * 1.5)), MAX_H * w / h))
 
 
 def _page_shares(rows: list[dict], source_ids: list[str]) -> dict[int, float]:
@@ -520,7 +536,8 @@ def load_figures(source_ids: list[str]) -> list[dict]:
         page = int(r.get("page") or 0)
         out.append({"source": index[r["resource_id"]], "kind": "p" if page else "s",
                     "pos": page or int(r.get("order_index") or 0), "url": url, "path": r["image_path"],
-                    "text": r["description"] if _is_text(r["description"]) else "",
+                    "text": _is_text(r["description"]), "reading": r["description"].strip(),
+                    "width": figure_width(r.get("bbox")),
                     "caption": _caption(r["description"]) + (f" (p. {page})" if page else "")})
     return out
 
@@ -544,61 +561,63 @@ def is_blank(path: str) -> bool:
     return _flat[path]
 
 
-def figure_html(f: dict) -> str:
-    cap = _esc(f["caption"])
+def offered(pages: dict[int, set[int]], figures: list[dict]) -> tuple[list[dict], bool]:
+    """The figures the writer may use for these pages, in order, and whether these pages
+    also hold code, text or tables that were pictures."""
+    out: list[dict] = []
+    text = False
+    for f in figures:
+        # A Word/PowerPoint figure has no page: any chapter of its source may use it.
+        if f["kind"] == "p" and f["pos"] not in pages.get(f["source"], set()):
+            continue
+        if f["kind"] != "p" and f["source"] not in pages:
+            continue
+        if f.get("text"):
+            text = True
+            continue
+        path = f.get("path")
+        if path and (is_blank(path) or any(_same_picture(path, o["path"]) for o in out if o.get("path"))):
+            continue
+        out.append(f)
+    return out, text
+
+
+def figure_note(figures: list[dict], text: bool) -> str:
+    """What the writer is told about them ("" when there are none)."""
+    lines = []
+    for n, f in enumerate(figures, start=1):
+        where = f"source {f['source']}, " + (f"page {f['pos']}" if f["kind"] == "p" else f"part {f['pos']}")
+        said = re.sub(r"\s+", " ", f.get("reading") or f["caption"])
+        lines.append(f"{n}. ({where}) " + (said if len(said) <= 400 else said[:397] + "…"))
+    return (FIGURE_NOTE.format(figures="\n".join(lines)) if lines else "") + (TEXT_NOTE if text else "")
+
+
+def figure_html(f: dict, caption: str = "") -> str:
+    cap = caption or f["caption"]
+    page = f" (p. {f['pos']})" if f["kind"] == "p" and f"(p. {f['pos']})" not in cap else ""
+    cap = _esc(cap + page)
     attr = lambda t: _esc(t).replace('"', "&quot;")  # noqa: E731
-    return (f'<figure><img src="{attr(f["url"])}" alt="{attr(f["caption"])}">'
+    size = f' width="{f["width"]}"' if f.get("width") else ""
+    return (f'<figure><img src="{attr(f["url"])}" alt="{attr(f["caption"])}"{size}>'
             f'<figcaption>{cap}</figcaption></figure>')
 
 
-def place_figures(html: str, pages: dict[int, set[int]], figures: list[dict]) -> tuple[str, int]:
-    """Each figure of this part's pages at the end of the <h3> section anchored
-    nearest before it. → (html, figures placed)."""
-    if not figures:
-        return html, 0
-    heads = list(_H3_OPEN.finditer(html))
-    anchored = []                                   # (source, kind, value, end of section)
-    for k, h in enumerate(heads):
-        a = _ANY_ANCHOR.search(h.group(0))
-        if a:
-            end = heads[k + 1].start() if k + 1 < len(heads) else len(html)
-            anchored.append((int(a.group(1)), a.group(2), int(a.group(3)), end))
-    if not anchored:
-        return html, 0
-    put: dict[int, list[dict]] = {}
-    shown: list[str] = []
-    for f in sorted(figures, key=lambda f: bool(f.get("text"))):     # real figures first
-        if f["kind"] == "p" and pages.get(f["source"]) and f["pos"] not in pages[f["source"]]:
-            continue                                # another chapter's page
-        if f["url"] in html or _esc(f["url"]) in html:
-            if f.get("path"):
-                shown.append(f["path"])
-            continue                                # already in (a redo kept it)
-        if f.get("text") and _already_written(f["text"], html):
-            continue
-        best = None
-        for src, kind, value, end in anchored:
-            if src == f["source"] and kind == f["kind"] and value <= f["pos"] and (
-                    best is None or value >= best[0]):
-                best = (value, end)
-        if best is None and f["kind"] == "p" and pages.get(f["source"]):
-            first = [a for a in anchored if a[0] == f["source"] and a[1] == "p"]
-            best = (first[0][2], first[0][3]) if first else None    # its page is before any anchor
-        if best is None or (f["kind"] == "s" and f["pos"] - best[0] > SECTION_REACH):
-            continue
-        slot = put.setdefault(best[1], [])
-        of_kind = sum(bool(x.get("text")) == bool(f.get("text")) for x in slot)
-        if of_kind >= (TEXT_PICTURES_PER_SECTION if f.get("text") else FIGURES_PER_SECTION):
-            continue
-        path = f.get("path")
-        if path and (is_blank(path) or (not f.get("text") and any(_same_picture(path, p) for p in shown))):
-            continue
-        if path and not f.get("text"):
-            shown.append(path)
-        slot.append(f)
-    for end in sorted(put, reverse=True):
-        html = html[:end] + "".join(figure_html(f) for f in sorted(put[end], key=lambda f: (f["source"], f["pos"]))) + html[end:]
-    return html, sum(len(v) for v in put.values())
+def use_figures(html: str, figures: list[dict]) -> tuple[str, int]:
+    """The writer's placements become the pictures, where it put them. → (html, used)."""
+    import html as h
+    used: set[int] = set()
+
+    def sub(m: re.Match) -> str:
+        n = int(m.group(1) or m.group(3))
+        if n in used or not 1 <= n <= len(figures):
+            return ""
+        used.add(n)
+        cap = h.unescape(_TAGS.sub(" ", m.group(2) or ""))
+        return figure_html(figures[n - 1], re.sub(r"\s+", " ", cap).strip())
+    html = _STRAY.sub("", html)                     # a made-up address never loads
+    # A figure inside a paragraph would split it in the browser's parser.
+    html = re.sub(r"<p>\s*(<figure\b[^>]*data-fig.*?</figure>)\s*</p>", r"\1", html, flags=re.I | re.S)
+    return _FIG.sub(sub, html), len(used)
 
 
 # ── storing what landed ─────────────────────────────────────────────────────
@@ -643,11 +662,13 @@ def land_chapter(note_id: str, user_id: str, chapter: dict, html: str, truncated
     html, _ = repair_anchors(html, sources)
     html, sections = key_headings(html, chapter["key"])
     pages = chapter["pages"]
-    html, _ = place_figures(html, pages, figures or [])
+    html, used = use_figures(html, figures or [])
     replace_sections(note_id, user_id, chapter, sections, source_ids,
                      section_pages(sections, pages))
     problems, missing = chapter_problems(html, pages, sources, elements, source_ids,
                                          truncated=truncated)
+    if len(figures or []) >= 3 and not used:
+        problems.append(f"none of the {len(figures or [])} figures of its pages is used")
     _update(note_id, user_id, chapter["key"], {
         "state": "flagged" if problems else "written", "problems": problems, "needs": missing,
         **({"pending": True} if pending else {})})
@@ -681,8 +702,9 @@ def write_sync(note_id: str, user_id: str) -> Iterator[dict]:
                "source_ids": source_ids}
         ctx = contextvars.copy_context()
         with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+            mine = {n: offered(outline["chapters"][n - 1]["pages"], figures) for n in todo}
             futures = {pool.submit(ctx.copy().run, chaptered._write_chapter, n, outline, blocks,
-                                   user_id, False, focus): n for n in todo}
+                                   user_id, False, focus, figure_note(*mine[n])): n for n in todo}
             for f in as_completed(futures):
                 n = futures[f]
                 ch = {**outline["chapters"][n - 1]}
@@ -690,7 +712,7 @@ def write_sync(note_id: str, user_id: str) -> Iterator[dict]:
                 try:
                     html, truncated = f.result()
                     html, problems = land_chapter(note_id, user_id, ch, html, truncated,
-                                                  blocks, source_ids, elements, figures=figures)
+                                                  blocks, source_ids, elements, figures=mine[n][0])
                 except Exception as e:              # noqa: BLE001
                     logger.warning(f"guide chapter {n} failed: {e}")
                     yield {"type": "unit_error", "key": ch["key"], "content": str(e)[:300]}
@@ -870,20 +892,22 @@ def redo(note_id: str, user_id: str, key: str, current_html: str, note: str = ""
             changes = student_changes(ai_html, before_html)
             if changes:
                 extra += STUDENT_NOTE.format(changes=changes)
+            mine, text = offered(ch["pages"], figures)
             html, truncated = chaptered._write_chapter(n, outline, blocks, user_id, False, focus,
-                                                       extra=extra)
+                                                       extra=figure_note(mine, text) + extra)
             html, problems = land_chapter(note_id, user_id, ch, html, truncated, blocks,
                                           source_ids, elements,
-                                          pending=row.get("state") != "planned", figures=figures)
+                                          pending=row.get("state") != "planned", figures=mine)
         else:
             parent = row.get("parent_key") or ""
             n = next(i for i, c in enumerate(outline["chapters"], start=1) if c["key"] == parent)
             pages = _pages(row.get("rules")) or outline["chapters"][n - 1]["pages"]
+            mine, text = offered(pages, figures)
             html, truncated = _write_section(outline, n, row["title"], pages, blocks, user_id,
-                                             focus, extra)
+                                             focus, figure_note(mine, text) + extra)
             html, _ = repair_anchors(html, blocks)
             html, found = key_headings(html, key, section=True)
-            html, _ = place_figures(html, pages, figures)
+            html, _ = use_figures(html, mine)
             probs, missing = chapter_problems(html, pages, blocks, elements, source_ids,
                                               section=True, truncated=truncated)
             fields: dict = {"state": "flagged" if probs else "written", "problems": probs,
