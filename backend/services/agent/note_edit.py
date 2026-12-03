@@ -162,6 +162,10 @@ _ORDINAL = re.compile(r"(?:the\s+)?(" + "|".join(sorted(map(re.escape, _ORDER), 
                       + r"|\d+(?:st|nd|rd|th|e|er|ère|ème))\s+(.+)", re.I)
 
 
+def low_words(s: str) -> str:
+    return re.sub(r"^the\s+", "", re.sub(r"\s+", " ", s.strip().lower()))
+
+
 def _counted(turn: NoteTurn, r: str, scope: range | None) -> list[str] | None:
     """“2nd paragraph”, “last table”: the app counts. What is in a box or in columns is not
     a paragraph of the note, an item under another is not an item of the list."""
@@ -175,9 +179,17 @@ def _counted(turn: NoteTurn, r: str, scope: range | None) -> list[str] | None:
                for _, at in rows):
         low = min(turn.depth(at) for _, at in rows)
         rows = [x for x in rows if turn.depth(x[1]) == low]
+    name = f"{low_words(r)}@{scope.start if scope else ''}"
+    if name in turn.pinned:
+        bid = turn.pinned[name]
+        if bid not in turn.ids():
+            raise NoteOpError(f"“{r}” was [{bid[:nt.SHORT]}], and a call above already took it out. Nothing is left to do about it. "
+                              "If the student asked for another one too, name that one by its id.")
+        return [bid]
     if n > len(rows) or -n > len(rows):
         raise NoteOpError(f"There are {len(rows)} of those ({m.group(2)}): there is no {m.group(1)}.")
-    return [rows[n - 1 if n > 0 else n][0]]
+    turn.pinned[name] = rows[n - 1 if n > 0 else n][0]
+    return [turn.pinned[name]]
 
 
 def find(turn: NoteTurn, ref: Any, *, scope: range | None = None) -> list[str]:
@@ -258,6 +270,7 @@ def blocks(turn: NoteTurn, args: dict, *, need: bool = True) -> list[str]:
         for bid in find(turn, r, scope=scope):
             if bid not in out:
                 out.append(bid)
+    _their_kind(turn, args, refs)
     if args.get("through") not in (None, "") and len(out) == 1:
         out = turn.run(out[0], turn.resolve(args.get("through")))[0]
     if not refs and scope is not None:
@@ -265,6 +278,33 @@ def blocks(turn: NoteTurn, args: dict, *, need: bool = True) -> list[str]:
     if need and not out:
         raise NoteOpError("Say which blocks: `ids` from the outline (or \"all h2\", \"all empty\", \"selection\").")
     return out
+
+
+#: A kind of box as the student names it, in their languages.
+_BOX_WORDS = {"OVERVIEW": r"overview|aperçu", "TIP": r"tips?|astuces?|conseils?", "IMPORTANT": r"important(?:e?s)?",
+              "WARNING": r"warnings?|avertissements?", "CAUTION": r"cautions?|prudence", "FORMULA": r"formulas?|formules?",
+              "ANALOGY": r"analog(?:y|ies|ie)", "EXAM": r"exams?|examens?", "NOTE": r"notes? (?:box|boxes|callouts?)"}
+
+
+def _their_kind(turn: NoteTurn, args: dict, refs: list[str]) -> None:
+    """“Every warning box” is not every box: 69 boxes were changed for 6 (live 2026-12-04)."""
+    if not any(re.fullmatch(r"(?:all|every|each)\s+(?:the\s+)?(?:callout|box)(?:es|s)?", r.strip().lower()) for r in refs):
+        return
+    if re.search(r"\b(?:all|every|each|any)\s+(?:the\s+|of the\s+)?(?:callouts?|box(?:es)?)\b|\b(?:tous|toutes) les (?:encadrés?|boîtes?|callouts?)\b",
+                 turn.asked, re.I):
+        return
+    target = str(args.get("callout") or "").upper()
+    there: dict[str, int] = {}
+    for b in turn.outline:
+        if b.get("type") == "callout":
+            there[str(b.get("kind") or "")] = there.get(str(b.get("kind") or ""), 0) + 1
+    meant = [k for k, words in _BOX_WORDS.items() if k in there and k != target and re.search(rf"\b(?:{words})\b", turn.asked, re.I)]
+    if len(there) > 1 and len(meant) == 1:
+        raise NoteOpError(f"They named {meant[0]} boxes ({there[meant[0]]}); \"all callouts\" is every kind "
+                          f"({sum(there.values())}). Use ids [\"all {meant[0]} callouts\"].")
+
+
+_NUMBER_WORDS = re.compile(r"\b(?:re)?num[bé]\w*|\border\w*|\bn°|\b1\s*[,.]\s*2|رقم|ترقيم", re.I)
 
 
 def _bool(v: Any) -> bool | None:
@@ -374,7 +414,7 @@ def _these(turn: NoteTurn, ids: list[str]) -> str:
 
 _IDS = {"type": "array", "items": {"type": "string"},
         "description": "block ids from the outline. Also: \"id1..id2\" (a run), \"all\" (the whole note), \"2nd paragraph\" / \"last table\" (never count yourself: the app does), \"all h2\", \"all bullets\", "
-                       "\"all callouts\", \"all images\", \"all empty\"…, \"selection\""}
+                       "\"all callouts\", \"all WARNING callouts\" (one kind only), \"all images\", \"all empty\"…, \"selection\""}
 _WITHIN = {"type": "string", "description": "optional: a heading's id; \"all …\" means in that section only"}
 _SECTION = {"type": "boolean", "description": "for headings: true = the whole section under it too (how they are moved), false = its line only"}
 _PLACE = {"type": "string", "enum": ["before", "after", "inside", "start", "end"],
@@ -517,7 +557,8 @@ are inside it. A plain heading's SECTION is the lines after it, down to the next
 level or higher. You change the note with the note tools, and only with them: the student never
 has to click, paste or insert anything.
 PICK THE TOOL BY WHAT CHANGES, and give it every block at once:
-- titles' numbers (after a move or a delete): note.format number, never by hand.
+- titles' numbers: note.format number, never by hand. Only when they ask for it, or when titles that have
+  numbers were moved, added or deleted.
 - what blocks are or look like (type, level, toggle, colour, alignment, a to-do's tick = checked,
   callout kind or icon, language, caption, size): note.format. "Titles in blue": ids ["all h2"].
 - some words (replace, remove, bold, colour, highlight, link): note.text. Everywhere or in `ids`.
@@ -645,6 +686,10 @@ def _format_set(turn: NoteTurn, args: dict, ids: list[str]) -> tuple[dict, str]:
             said.append(word if v else f"not {word}")
     v = _bool(args.get("number"))
     if v is not None:
+        titles = [str(b.get("text") or "") for b in turn.outline if b.get("type") == "heading"]
+        had = sum(bool(re.match(r"\s*(?:\S+\s+)?\d+(?:\.\d+)*[.):]?\s", x)) for x in titles)
+        if v and turn.asked and had < 2 and not _NUMBER_WORDS.search(turn.asked):
+            raise NoteOpError("These titles have no numbers and the student did not ask for any: leave them so. Nothing is left to do about it.")
         s["number"] = v
         said.append("numbered in order" if v else "without numbers")
     if not s:

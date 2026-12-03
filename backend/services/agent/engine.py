@@ -732,7 +732,7 @@ async def _routed_turn(request: AgentRequest, user_id: str,
         note_turn = note_tools.NoteTurn(
             workspace_note, list(request.note_outline), acks=request.client_acks,
             version=request.note_ops_version if request.client_acks else 0,
-            turn_id=uuid.uuid4().hex[:12], title=request.note_title,
+            turn_id=uuid.uuid4().hex[:12], title=request.note_title, asked=str(request.query or ""),
             selection=dict(request.note_selection or {}), changes=list(request.note_changes))
     # The note's worksheet plan, when it has one: the chat hands solving to it.
     worksheet_turn: note_tools.WorksheetTurn | None = None

@@ -188,6 +188,64 @@ def test_a_picture_replaced_by_something_else():
         run("note.replace", ids=["000000c4"], html="<figure><img src='x'><figcaption>New</figcaption></figure>")
 
 
+def boxes(asked):
+    return NoteTurn("n1", [B(0x101 + i, 0, "callout", kind=k) for i, k in enumerate(["WARNING", "TIP", "NOTE", "WARNING", "EXAM"])],
+                    acks=True, version=2, turn_id="t1", asked=asked)
+
+
+def test_one_kind_of_box_is_not_every_box():
+    # Live 2026-12-04: "turn every warning box into an exam box" changed all 69.
+    for asked in ("turn every warning box into an exam box", "transforme les avertissements en examen", "warnings should be exam boxes"):
+        with pytest.raises(NoteOpError, match="all WARNING callouts"):
+            run("note.format", boxes(asked), ids=["all callouts"], callout="EXAM")
+    assert len(run("note.format", boxes("turn every warning box into an exam box"), ids=["all WARNING callouts"], callout="EXAM")["ids"]) == 2
+    for asked in ("make every callout an exam callout", "make all the boxes in the note exam boxes", "delete all boxes, even the tip ones", ""):
+        assert len(run("note.format", boxes(asked), ids=["all callouts"], callout="EXAM")["ids"]) == 5, asked
+
+
+def test_titles_are_not_numbered_unasked():
+    plain = lambda asked: NoteTurn("n1", [B(0xa1, 0, "heading", "Memory", level=2), B(0xb1, 0, "heading", "Files", level=2)],
+                                   acks=True, version=2, turn_id="t1", asked=asked)
+    with pytest.raises(NoteOpError, match="did not ask"):
+        run("note.format", plain("put Files before Memory"), ids=["all headings"], number=True)
+    assert run("note.format", plain("number the titles"), ids=["all headings"], number=True)["set"]["number"]
+    assert run("note.format", plain("numérote les titres"), ids=["all headings"], number=True)["set"]["number"]
+    t = NoteTurn("n1", [B(0xa1, 0, "heading", "1. Memory", level=2), B(0xb1, 0, "heading", "2. Files", level=2)],
+                 acks=True, version=2, turn_id="t1", asked="put Files before Memory")
+    assert run("note.format", t, ids=["all headings"], number=True)["set"]["number"]
+
+
+def test_the_last_table_stays_that_one_in_a_request():
+    # Live 2026-12-04: "delete the last table" asked three times took three tables.
+    t = NoteTurn("n1", [B(0xc1, 0, "table", "a"), B(0xc2, 0, "table", "b"), B(0xc3, 0, "table", "c")], acks=True, version=2, turn_id="t1")
+    assert short(run("note.delete", t, ids=["last table"])) == ["c3"]
+    assert short(run("note.delete", t, ids=["the last table"])) == ["c3"]      # not applied yet: the same one
+    t.outline = t.outline[:2]
+    with pytest.raises(NoteOpError, match="already took it out"):
+        run("note.delete", t, ids=["last table"])
+    assert short(run("note.delete", t, ids=["first table"])) == ["c1"]
+
+
+def test_a_long_note_shows_what_a_request_can_name():
+    import re
+    seq = ("h0c0t1b2x2 b3x3 b2h0x2 q1p1b1x2 c1p2h0b1b2x2 b1b2x3 b1b2x3 b1b2x2 b1b2h0x2 q1c1p2T1c1p2h0q1T1c1p2h0b1b2x2 b1b2x2 b1b2x3 "
+           "h0c1p2p1T1h0x2 q1b1b2x2 b1b2b1b2x2 I1c1p2h0q1T1I1c1p2h0q1b1b2x2 b1b2x3 c1p2h0p1b1x6 c1p2C2h0c0t1b2x2 ") * 8
+    kinds = {"h": "heading", "p": "paragraph", "b": "bulletListItem", "q": "quote", "c": "callout", "T": "table", "I": "image", "C": "codeBlock", "t": "toggleListItem"}
+    out, n = [], 0x1000
+    for k, d, x in re.findall(r"([a-zA-Z])(\d)(?:x(\d+) )?", seq):
+        for _ in range(int(x or 1)):
+            n += 1
+            out.append(B(n, int(d), kinds[k], f"words of {n}", **({"level": 2} if k == "h" else {"kind": "TIP"} if k == "c" else {})))
+    t = NoteTurn("n1", out, acks=True, version=2, turn_id="t1")
+    text = note_tools.render_outline(t)
+    lines = text.splitlines()
+    assert len(out) > 700 and len(lines) <= note_tools.LONG_LINES
+    for b in out:
+        if b["type"] in ("heading", "table", "image"):
+            assert f"[{b['id'][:8]}]" in text
+    assert re.search(r"\[… \d+ blocks folded: \[\w+\] … \[\w+\]: .*bullet", text)
+
+
 def test_the_end_of_a_list_is_after_its_last_item():
     op = run("note.insert", place="end", of="000000b2", html="<ul><li>zfs</li></ul>")
     assert op["after"][6:8] == "b3" and "inside" not in op

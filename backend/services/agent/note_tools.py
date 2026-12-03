@@ -77,6 +77,10 @@ class NoteTurn:
     selection: dict = field(default_factory=dict)
     #: The chat's changes since the page was opened: [{id, what, undone}].
     changes: list[dict] = field(default_factory=list)
+    #: The student's message, to check a choice against their own words.
+    asked: str = ""
+    #: What "last table" named the first time in this turn: it stays that one.
+    pinned: dict[str, str] = field(default_factory=dict)
     #: Ids of blocks that were in the note earlier in this turn.
     was: set[str] = field(default_factory=set)
 
@@ -225,6 +229,68 @@ def _runs(outline: list[dict]) -> list[list[int]]:
     return runs
 
 
+#: A note the page changes in place: more lines, and what a request names always shows.
+LONG_LINES = 380
+_NAMED = ({"callout", "table", "image", "codeBlock", "math", "interactive", "columnList", "video", "audio", "file", "database",
+           "button", "quote", "toggleListItem"},
+          {"callout", "table", "image", "codeBlock", "math", "interactive", "columnList", "video", "audio", "file", "database"},
+          {"table", "image", "interactive"}, set())
+
+
+def _folded(turn: NoteTurn, budget: int) -> str:
+    """A long note: its titles, tables, boxes, pictures, code… each on a line; runs of the
+    rest keep their first lines and fold into one that says what is in it."""
+    out = turn.outline
+
+    def segments(named: set[str]) -> list[list[int]]:
+        segs: list[list[int]] = [[]]
+        for i, b in enumerate(out):
+            if b.get("type") == "heading" or b.get("type") in named:
+                segs.append([])
+            else:
+                segs[-1].append(i)
+        return [s for s in segs if s]
+
+    def shows(seg: list[int], k: int) -> int:
+        return len(seg) if len(seg) <= k + 1 else k
+
+    best = None
+    for named in _NAMED:
+        segs = segments(named)
+        fixed = len(out) - sum(len(s) for s in segs)
+        for k in (8, 5, 3, 2, 1, 0):
+            n = fixed + sum(shows(s, k) + (shows(s, k) < len(s)) for s in segs)
+            if best is None or n < best[0]:
+                best = (n, segs, k)
+            if n <= budget:
+                best = (n, segs, k)
+                break
+        if best[0] <= budget:
+            break
+    _, segs, k = best
+    hide: dict[int, str] = {}
+    for s in segs:
+        rest = s[shows(s, k):]
+        if not rest:
+            continue
+        count: dict[str, int] = {}
+        for i in rest:
+            kind = _KINDS.get(str(out[i].get("type")), str(out[i].get("type") or "block"))
+            count[kind] = count.get(kind, 0) + 1
+        what = ", ".join(f"{c} {kind}{'s' if c > 1 else ''}" for kind, c in count.items())
+        pad = "  " * min(int(out[rest[0]].get("depth") or 0), 6)
+        ends = f"[{str(out[rest[0]].get('id'))[:SHORT]}] … [{str(out[rest[-1]].get('id'))[:SHORT]}]"
+        hide.update({i: "" for i in rest})
+        hide[rest[0]] = f"{pad}[… {len(rest)} blocks folded: {ends}: {what} …]"
+    lines = []
+    for i, b in enumerate(out):
+        line = hide[i] if i in hide else _line(b, 110 if b.get("type") in ("heading", "table") else 70)
+        if i not in hide and b.get("type") == "callout" and i + 1 in hide and hide[i + 1]:
+            line += f": {str(out[i + 1].get('text') or '')[:60]}"
+        lines.append(line)
+    return "\n".join(x for x in lines if x)
+
+
 def render_outline(turn: NoteTurn, budget: int = OUTLINE_LINES) -> str:
     """The outline as the model reads it: `[id] type: first words`, indented by depth.
 
@@ -239,6 +305,8 @@ def render_outline(turn: NoteTurn, budget: int = OUTLINE_LINES) -> str:
     wide = _width(out)
     if len(out) <= budget:
         return "\n".join(_line(b, wide if b.get("type") != "table" else max(wide, 640)) for b in out)
+    if turn.version >= 2 and budget == OUTLINE_LINES:
+        return _folded(turn, LONG_LINES)
     runs = _runs(out)
     heads = len(out) - sum(len(r) for r in runs)
     keep = 0
