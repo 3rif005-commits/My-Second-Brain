@@ -110,7 +110,10 @@ export class NoteRunner {
         const w = op.wrap ?? { kind: "" };
         return wrapBlocks(doc, need(), w.kind, w, op.section);
       }
-      case "unwrap": return unwrapBlocks(doc, need());
+      case "unwrap": {
+        const r = unwrapBlocks(doc, need());
+        return { ...r, data: { note: "The box itself is gone; what was in it stands in its place. Nothing is left to remove." } };
+      }
       default: throw new EditError(`This page can't do “${op.action}” yet: reload it.`);
     }
   }

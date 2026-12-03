@@ -96,7 +96,9 @@ def test_a_title_with_a_section_under_it_is_asked_about():
     assert "section" not in run("note.delete", ids=["000000a1"], section=False)
     assert "section" not in run("note.delete", ids=["000000b1"])          # a toggle holds its section
     assert "section" not in run("note.delete", ids=["000000a3..000000a5"])  # all of it is named
-    assert run("note.move", ids=["000000a3"], section="true", after="end")["section"]
+    op = run("note.move", ids=["000000a3"], after="end")                    # moved as a section
+    assert op["section"] and "with its section (3 blocks)" in op["summary"]
+    assert "section" not in run("note.move", ids=["000000a3"], section="false", after="end")
 
 
 def test_moving_says_where():
@@ -137,7 +139,10 @@ def test_words():
     assert run("note.text", find="page", bold=True, text_color="red")["text"]["style"] == {"bold": True, "textColor": "red"}
     assert run("note.text", find="page", link="en.wikipedia.org")["text"]["style"] == {"link": "https://en.wikipedia.org"}
     assert run("note.text", find="x", replace="", ids=["000000a2"])["text"]["replace"] == ""
-    for bad in ({"replace": "x"}, {"find": "x"}, {"bold": True}, {"ids": ["000000a2"], "replace": "new"}):
+    op = run("note.text", ids=["000000a1"], replace_with="Storage")                # the block's whole text
+    assert op["text"] == {"replace": "Storage"} and short(op) == ["a1"]
+    for bad in ({"replace": "x"}, {"find": "x"}, {"bold": True}, {"ids": ["000000a2", "000000a4"], "replace": "new"},
+                {"ids": ["000000c3"], "replace_with": "x"}):
         with pytest.raises(NoteOpError):
             run("note.text", **bad)
 
@@ -163,6 +168,19 @@ def test_a_rewrite_keeps_pictures_and_the_rest_of_a_section():
 def test_bare_list_items_join_the_list_they_go_in():
     assert run("note.insert", html="<li>NTFS</li>", after="000000b3")["html"] == "<ul><li>NTFS</li></ul>"
     assert 'type="checkbox"' in run("note.insert", html="<li>more</li>", after="000000c5")["html"]
+
+
+def test_a_bare_checkbox_is_a_to_do():
+    op = run("note.replace", id="000000c5", html='<input type="checkbox" checked> done')
+    assert op["html"] == '<ul><li><input type="checkbox" checked> done</li></ul>'
+    assert 'type="checkbox"' in run("note.replace", id="000000c5", html="new words")["html"]
+
+
+def test_a_block_that_was_taken_out_is_said_to_be_gone():
+    t = turn()
+    note_tools.applied({"action": "unwrap", "summary": "x"}, {"ok": True, "outline": t.outline[:8] + t.outline[9:]}, t)
+    with pytest.raises(NoteOpError, match="no longer in the note"):
+        run("note.delete", t, ids=["000000c1"])
 
 
 def test_live_blocks_are_changed_in_place():

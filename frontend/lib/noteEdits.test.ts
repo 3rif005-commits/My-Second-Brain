@@ -57,6 +57,20 @@ Kernel = 2</code></pre>`));
     expect(words(doc()[0])).toContain("two KERNels");
   });
 
+  it("one block given a whole new text keeps its kind and its look", async () => {
+    await load('<h2 data-text-color="blue"><em>1. Old</em></h2><ul><li><input type="checkbox" checked>do it</li></ul><div data-type="callout" data-callout-type="TIP"><p>tip</p></div><pre><code class="language-python">x = 1</code></pre>');
+    await text({ replace: "2. New" }, [doc()[0].id]);
+    expect(doc()[0]).toMatchObject({ type: "heading", props: { level: 2, textColor: "blue" } });
+    expect(styles(doc()[0], "2. New")).toEqual({ italic: true });
+    await text({ replace: "done" }, [of("checkListItem")[0].id]);
+    expect(of("checkListItem")[0].props.checked).toBe(true);
+    await text({ replace: "new tip" }, [of("callout")[0].id]);
+    expect(words(of("callout")[0].children[0])).toBe("new tip");
+    await text({ replace: "y = 2" }, [of("codeBlock")[0].id]);
+    expect(words(of("codeBlock")[0])).toBe("y = 2");
+    await expect(text({ replace: "x" })).rejects.toThrow(/the one block/);
+  });
+
   it("one occurrence, a pattern, or nothing left of them", async () => {
     await text({ find: "kernel", replace: "first", nth: 1 });
     expect(words(doc()[0])).toBe("The First runs. A kernel panic, two kernels.");

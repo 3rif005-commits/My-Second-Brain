@@ -66,6 +66,8 @@ class NoteTurn:
     selection: dict = field(default_factory=dict)
     #: The chat's changes since the page was opened: [{id, what, undone}].
     changes: list[dict] = field(default_factory=list)
+    #: Ids of blocks that were in the note earlier in this turn.
+    was: set[str] = field(default_factory=set)
 
     def ids(self) -> list[str]:
         return [str(b.get("id")) for b in self.outline if b.get("id")]
@@ -87,6 +89,8 @@ class NoteTurn:
         if len(hits) == 1:
             return hits[0]
         if not hits:
+            if any(i.lower().startswith(r) for i in self.was if len(r) >= 4):
+                raise NoteOpError(f"Block {r} is no longer in the note: a change above took it out. Nothing is left to do about it.")
             raise NoteOpError(f"No block {r} in the open note. Use an id from the outline.")
         raise NoteOpError(f"{r} matches several blocks; give more of the id.")
 
@@ -501,6 +505,8 @@ def _same_type(turn: NoteTurn, bid: str, html: str) -> str:
         return f"<ul><li>{html}</li></ul>"
     if kind == "numberedListItem":
         return f"<ol><li>{html}</li></ol>"
+    if kind == "checkListItem":
+        return f'<ul><li><input type="checkbox"{" checked" if b.get("checked") else ""}>{html}</li></ul>'
     return html
 
 
@@ -773,15 +779,20 @@ def applied(op: dict, answer: dict, turn: NoteTurn) -> dict:
     the blocks it made, with their ids — the next change needs them."""
     before = {json.dumps(b, sort_keys=True) for b in turn.outline}
     if answer.get("outline") is not None:
+        turn.was |= set(turn.ids())
         turn.outline = list(answer["outline"])
     if op["action"] == "read":
         html = str(answer.get("html") or "")
         more = len(html) - READ_CAP
         return {"html": html[:READ_CAP], **({"more": f"{more} characters not shown: read it in "
-                                             "smaller parts (a section at a time)."} if more > 0 else {})}
+                                             "smaller parts (a section at a time)."} if more > 0 else {}),
+                **{k: v for k, v in (answer.get("data") or {}).items() if k == "live_code"}}
     data = dict(answer.get("data") or {})
     if data.pop("unchanged", None):
-        return {"status": "no change needed: the note is like that already", "asked": op["summary"], **data}
+        out = {"status": "no change needed: the note is like that already", "asked": op["summary"], **data}
+        if (op.get("set") or {}).get("type") == "todo" and "checked" not in op["set"]:
+            out["hint"] = "They are to-dos already. To tick them: checked: true (untick: false)."
+        return out
     out: dict = {"done": op["summary"], "status": "applied in the note"}
     landed = [str(x) for x in answer.get("landed") or []]
     if landed:

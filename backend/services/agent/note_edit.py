@@ -251,6 +251,8 @@ def _section(turn: NoteTurn, args: dict, ids: list[str], verb: str) -> bool:
     # Every block of its section is named too: nothing to ask.
     heads = [b for b in heads if not all(str(turn.outline[i]["id"]) in ids or turn.depth(i) > turn.depth(turn.index(b))
                                          for i in _span(turn, b))]
+    if heads and verb in ("move", "copy"):
+        return True                                 # a title alone is hardly ever moved
     if heads:
         n = flat_section(turn, heads[0])
         raise NoteOpError(f"{turn.label(heads[0])} is a title with {n} block{'s' if n > 1 else ''} under it. "
@@ -327,7 +329,7 @@ _IDS = {"type": "array", "items": {"type": "string"},
         "description": "block ids from the outline. Also: \"id1..id2\" (a run), \"all\" (the whole note), \"all h2\", \"all bullets\", "
                        "\"all callouts\", \"all images\", \"all empty\"…, \"selection\""}
 _WITHIN = {"type": "string", "description": "optional: a heading's id; \"all …\" means in that section only"}
-_SECTION = {"type": "boolean", "description": "for headings: true = the whole section under it too, false = its line only"}
+_SECTION = {"type": "boolean", "description": "for headings: true = the whole section under it too (how they are moved), false = its line only"}
 _PLACE = {"type": "string", "enum": ["before", "after", "inside", "start", "end"],
           "description": "before / after the block `of`, at its level (after a heading: right under its title). inside `of`: "
                          "SUB-items of a list item; content of a toggle, callout or column; the END of a heading's section. "
@@ -350,7 +352,7 @@ SCHEMAS: list[dict] = [
          "toggle": {"type": "boolean", "description": "a heading: true = collapsible, its section goes inside; false = plain"},
          "text_color": _COLOR, "background": {**_COLOR, "description": _COLOR["description"] + ". A callout takes the kind of that colour"},
          "align": {"type": "string", "enum": ["left", "center", "right", "justify"]},
-         "checked": {"type": "boolean", "description": "a to-do ticked or not"},
+         "checked": {"type": "boolean", "description": "a to-do: true = ticked (done), false = not"},
          "callout": {"type": "string", "enum": list(_CALLOUTS)},
          "icon": {"type": "string", "description": "a callout's emoji"},
          "language": {"type": "string", "description": "a code block's language"},
@@ -366,7 +368,8 @@ SCHEMAS: list[dict] = [
                     "Everywhere in the note, or in some blocks; in tables, captions, code and formulas too. The rest is untouched.",
      "input_schema": {"type": "object", "properties": {
          "find": {"type": "string", "description": "the exact words (without it: the whole text of `ids`, to style it)"},
-         "replace_with": {"type": "string", "description": "what they become; \"\" removes them. $…$ is a formula"},
+         "replace_with": {"type": "string", "description": "what they become; \"\" removes them. $…$ is a formula. Without `find`: "
+                                                           "the whole new text of the ONE block in `ids` (rename a title)"},
          "ids": {**_IDS, "description": "optional: only in these blocks. " + _IDS["description"]}, "within": _WITHIN,
          "bold": _FLAG, "italic": _FLAG, "underline": _FLAG, "strike": _FLAG, "code": _FLAG,
          "text_color": _COLOR, "background": {**_COLOR, "description": "highlight: " + _COLOR["description"]},
@@ -718,8 +721,13 @@ def execute(tool: str, args: dict, turn: NoteTurn, worksheet: Any = None) -> tup
         text: dict = {}
         if find_ is None:
             if args.get("replace") not in (None, ""):
-                raise NoteOpError("Say which words change (`find`); to rewrite a whole block use note.replace.")
-            if not ids:
+                if len(ids) != 1:
+                    raise NoteOpError("Without `find`, replace_with is the whole new text of ONE block: give one id, one call per "
+                                      "block. Or say which words change (`find`).")
+                if turn.outline[turn.index(ids[0])].get("type") in ("table", "interactive", "columnList", "database"):
+                    raise NoteOpError(f"That is the {turn.label(ids[0])}: use note.table for a table's cells, note.insert_live for a live block.")
+                text["replace"] = nt._no_citations(str(args["replace"]))
+            elif not ids:
                 raise NoteOpError("Say which words (`find`) or which blocks (`ids`).")
         else:
             text["find"] = find_
@@ -739,7 +747,9 @@ def execute(tool: str, args: dict, turn: NoteTurn, worksheet: Any = None) -> tup
             except (TypeError, ValueError):
                 raise NoteOpError("nth is a number.") from None
         where = "" if not ids else f" in {_these(turn, ids)}"
-        if find_ is not None and "replace" in text:
+        if find_ is None and "replace" in text:
+            what = f"{_these(turn, ids)} → “{text['replace'][:60]}”" + (f" ({', '.join(said)})" if said else "")
+        elif find_ is not None and "replace" in text:
             what = (f"“{find_[:40]}” → “{text['replace'][:40]}”" if text["replace"] else f"remove “{find_[:40]}”") + where
             if said:
                 what += f" ({', '.join(said)})"
@@ -778,7 +788,8 @@ def execute(tool: str, args: dict, turn: NoteTurn, worksheet: Any = None) -> tup
         section = _section(turn, args, ids, "copy" if copy else "move")
         if not where and not copy and len(ids) < 2:
             raise NoteOpError("Say where: `place` (before, after or inside) and `of` (a block's id), or place: start / end.")
-        what = f"{'copy' if copy else 'move'} {_these(turn, ids)}" + (
+        n = sum(len(_span(turn, i)) for i in ids) if section else 0
+        what = f"{'copy' if copy else 'move'} {_these(turn, ids)}" + (f" with {'its' if len(ids) == 1 else 'their'} section ({n} blocks)" if n > len(ids) else "") + (
             f" {_place(turn, where)}" if where else "" if copy else " into this order")
         return what, {"action": "move", "ids": ids, **where, **({"section": True} if section else {}), **({"copy": True} if copy else {})}
 
@@ -855,6 +866,7 @@ def execute(tool: str, args: dict, turn: NoteTurn, worksheet: Any = None) -> tup
         raw = str(args.get("html") or "")
         section = bool(_bool(args.get("section"))) and not through
         ids = turn.run(bid, through)[0] if through else [bid]
+        raw = _items(turn, raw, {"after": bid})
         html, recs = nt._html_op(turn, worksheet, raw if through or section else nt._same_type(turn, bid, raw), at=bid)
         flat = flat_section(turn, bid) if not through else 0
         if flat and not section and _block_count(html) > 1:
@@ -913,7 +925,10 @@ _WHAT = (("data-sb-blocks", "a block"), ("data-type=\"callout\"", "a callout"), 
 
 
 def _items(turn: NoteTurn, html: str, where: dict) -> str:
-    """Bare <li>s: items of the list they are put in."""
+    """Bare <li>s: items of the list they are put in. A bare checkbox: a to-do."""
+    if re.match(r"\s*<input\b[^>]*checkbox", html, re.I):
+        rows = [x for x in re.split(r"(?=<input\b[^>]*checkbox)", html, flags=re.I) if x.strip()]
+        return "<ul>" + "".join(f"<li>{x.strip()}</li>" for x in rows) + "</ul>"
     if not re.match(r"\s*<li\b", html, re.I):
         return html
     bid = next(iter(where.values()))

@@ -217,8 +217,30 @@ const PLAIN_PROPS: Record<string, string[]> = { math: ["latex"], interactive: ["
 /** Blocks whose text is in what they hold. */
 const BOXES = new Set(["callout", "columnList", "column"]);
 
+/** One block's whole text: its kind, its colours and a style all its words had stay. */
+function rewriteText(doc: Block[], e: TextEdit): Edited {
+  const b = e.ids?.length === 1 ? find(doc, e.ids[0]) : null;
+  if (!b) throw new EditError("Say which words to replace (`find`), or the one block this is the whole new text of.");
+  const words = e.replace!;
+  const key = ({ math: "latex", image: "caption", video: "caption", audio: "caption", file: "caption", button: "label", checkpoint: "label" } as Record<string, string>)[b.type];
+  let next: Block;
+  if (b.type === "callout" && b.children?.length === 1) return rewriteText(doc, { ...e, ids: [b.children[0].id] });
+  if (key) next = { ...b, props: { ...b.props, [key]: b.type === "math" ? words.replace(/^\s*\$+|\$+\s*$/g, "").trim() : words } };
+  else if (b.type === "codeBlock") next = { ...b, content: [{ type: "text", text: words, styles: {} }] };
+  else if (Array.isArray(b.content)) {
+    const own = toUnits(b.content).filter((u) => !u.atom && u.s.trim());
+    const same = own.length && own.every((u) => JSON.stringify(u.styles) === JSON.stringify(own[0].styles)) ? own[0].styles : {};
+    next = { ...b, content: fromUnits(wordsToUnits(words, same)) };
+  } else throw new EditError("That block has no words of its own: give the block that holds them.");
+  const put = (list: Block[]): Block[] => list.map((x) => (x.id === b.id ? next : x.children?.length ? { ...x, children: put(x.children) } : x));
+  const out = put(doc);
+  if (!e.style) return { doc: out, landed: [b.id] };
+  const styled = editText(out, { ids: [b.id], style: e.style });
+  return { ...styled, landed: [b.id] };
+}
+
 export function editText(doc: Block[], e: TextEdit): Edited {
-  if (e.find === undefined && e.replace !== undefined) throw new EditError("Say which words to replace (`find`).");
+  if (e.find === undefined && e.replace !== undefined) return rewriteText(doc, e);
   if (e.find !== undefined && !e.find) throw new EditError("`find` is empty.");
   if (!e.style && e.replace === undefined) throw new EditError("Say what to put instead (`replace_with`) or how to show it (bold, color…).");
   const re = e.find === undefined ? null : searchFor(e);

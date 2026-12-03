@@ -21,14 +21,15 @@ def callout_of(note, text):
 def _(r: Run):
     c = r.after.of("callout")
     return need((sum(x.props["calloutType"] == "EXAM" for x in c) == 3, "not 3 EXAM"),
-                (sum(x.props["calloutType"] == "WARNING" for x in c) == 0, "WARNING left")) + rest(r.before, r.after, "Self-heating", "alias can not", "high Q")
+                (sum(x.props["calloutType"] == "WARNING" for x in c) == 0, "WARNING left"), (all(r.after.has(x) for x in ("Self-heating", "alias can not", "high Q")), "words lost"),
+                (len(r.after.nodes) == len(r.before.nodes), "blocks"))
 
 
 @case("g-toggle-all", "make every chapter (the big titles) collapsible", **G)
 def _(r: Run):
     h = heads(r.after, 2)
     return need((len(h) == 4 and all(x.props.get("isToggleable") for x in h), "not all toggles"), (len(r.after.nodes) == len(r.before.nodes), "blocks lost"),
-                (r.after.section_of("A thermistor changes").startswith("1.1"), "section broken"))
+                (r.after.get("2.2 Aliasing").parent is not None and r.after.get("2.2 Aliasing").parent.text == "2. Signals", "section not inside"))
 
 
 @case("g-swap-chapters", "put chapter 3 before chapter 2 and renumber the titles", **G)
