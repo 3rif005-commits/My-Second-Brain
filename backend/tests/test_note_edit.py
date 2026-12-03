@@ -166,6 +166,13 @@ def test_a_whole_sentence():
     assert run("note.text", find="x", whole="paragraph", bold=True)["text"]["whole"] == "block"
 
 
+def test_the_whole_note_is_not_flattened_by_a_type():
+    with pytest.raises(NoteOpError, match=r"all paragraphs.*no `type`"):
+        run("note.format", ids=["all"], type="paragraph", text_color="gray")
+    assert run("note.format", ids=["all"], text_color="gray")["set"]
+    assert run("note.format", ids=["all paragraphs"], type="bullet")["set"]["type"] == "bullet"
+
+
 def test_the_end_of_a_list_is_after_its_last_item():
     op = run("note.insert", place="end", of="000000b2", html="<ul><li>zfs</li></ul>")
     assert op["after"][6:8] == "b3" and "inside" not in op

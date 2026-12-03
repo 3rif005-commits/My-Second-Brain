@@ -154,6 +154,7 @@ def _of_kind(turn: NoteTurn, what: str, scope: range | None) -> list[str] | None
     return out
 
 
+_WHOLE = ("all", "everything", "the whole note", "the note", "*")
 _ORDER = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6, "seventh": 7, "eighth": 8, "ninth": 9,
           "tenth": 10, "last": -1, "final": -1, "second last": -2, "second to last": -2, "second-to-last": -2, "last but one": -2,
           "premier": 1, "première": 1, "deuxième": 2, "troisième": 3, "dernier": -1, "dernière": -1}
@@ -192,7 +193,7 @@ def find(turn: NoteTurn, ref: Any, *, scope: range | None = None) -> list[str]:
             raise NoteOpError("Nothing is selected in the note. Find what they mean in the outline (ids), or by its words (note.text "
                               "find); ask the student only when nothing there fits.")
         return ids
-    if low in ("all", "everything", "the whole note", "the note", "*"):
+    if low in _WHOLE:
         return [str(b["id"]) for i, b in enumerate(turn.outline)
                 if (turn.depth(i) == 0 if scope is None else i in scope and i != scope.start
                     and turn.depth(i) <= turn.depth(scope.start + 1 if len(scope) > 1 else scope.start))]
@@ -789,6 +790,11 @@ def execute(tool: str, args: dict, turn: NoteTurn, worksheet: Any = None) -> tup
     if tool == "note.format":
         ids = blocks(turn, args)
         s, said = _format_set(turn, args, ids)
+        kinds = {turn.outline[turn.index(i)].get("type") for i in ids}
+        if s.get("type") and any(x.strip().lower() in _WHOLE for x in _listed(args.get("ids"))) and len(kinds) > 2:
+            # "All the paragraphs gray" as ids ["all"], type paragraph: every title and table flattened (Qwen 2026-12-03).
+            raise NoteOpError(f"That would turn every block of the note ({len(ids)}, titles and tables too) into {s['type']}. "
+                              f"To choose the {s['type']}s: ids [\"all {s['type']}s\"], and no `type`. To really change them, name the kinds.")
         _list_of_title(turn, args, ids, s)
         op = {"action": "format", "ids": ids, "set": s}
         if _bool(args.get("section")):
