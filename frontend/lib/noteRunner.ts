@@ -90,18 +90,23 @@ export class NoteRunner {
     const name = words.join("\n");
     if (name.length < 4 || this.told.has(name)) return;
     for (const c of [...this.changes].reverse()) {
-      if (c.undone || c.turn === (op.turn || op.id) || c.op.action !== "delete") continue;
+      if (c.undone || c.op.action !== "delete") continue;
       const gone: Block[] = [];
       walk(c.before, (b, parents) => { if (!parents.some((p) => gone.includes(p)) && said(b) && !find(c.after, b.id) && !find(this.ed.document, b.id)) gone.push(b); });
       if (!words.every((w) => gone.some((g) => said(g) === w))) continue;
-      this.told.add(name);                                  // said once: after that it is what they want
+      if (c.turn === (op.turn || op.id)) return;            // taken out and put elsewhere in one request
       const first = gone.find((g) => words.includes(said(g)))!;
       const at = locate(c.before, first.id)!;
-      const near = at.at ? at.list[at.at - 1] : undefined;
+      // The nearest neighbour still there. None: its place is gone too, nothing to say.
+      const there = (b?: Block) => !!b && !!find(this.ed.document, b.id);
+      const prev = at.list.slice(0, at.at).reverse().find(there), next = at.list.slice(at.at + 1).find(there);
+      const parent = at.parents.at(-1);
+      if (!prev && !next && !there(parent)) continue;
+      const spot = (b: Block) => `${String(b.id).slice(0, 8)} (“${said(b).slice(0, 40)}”)`;
+      this.told.add(name);                                  // said once: after that it is what they want
       throw new EditError(gone.length === words.length
         ? `You deleted that in an earlier request (change ${c.key}). To put it back as it was, where it was: note.undo with change "${c.key}".`
-        : `You deleted that in an earlier request, with other blocks. Put it back where it was: ${near ? `after ${String(near.id).slice(0, 8)} (“${said(near).slice(0, 40)}”)`
-          : "at the start of where it was"}.`);
+        : `You deleted that in an earlier request, with other blocks. Put it back where it was: ${prev ? `after ${spot(prev)}` : next ? `before ${spot(next)}` : `inside ${spot(parent!)}`}.`);
     }
   }
 
@@ -140,11 +145,28 @@ export class NoteRunner {
       }
       case "delete": return deleteBlocks(doc, need(), op.section);
       case "move": return moveBlocks(doc, need(), this.where(op), { section: op.section, copy: op.copy, sort: op.sort });
-      case "format": return formatBlocks(doc, need(), (op.set ?? {}) as FormatSet, op.section);
+      case "format": {
+        // The text in a box "as a normal paragraph", which it is already: without the box.
+        const box = op.set?.type === "paragraph" ? locate(doc, need()[0])?.parents.at(-1) : undefined;
+        if (box?.type === "callout" && (box.children ?? []).length === ids.length
+          && box.children.every((k: Block) => k.type === "paragraph" && ids.includes(k.id))) {
+          const r = formatBlocks(doc, [box.id], op.set as FormatSet, op.section);
+          return { ...r, data: { ...r.data, note: "The box itself is gone; its text stands in its place. Nothing is left to remove." } };
+        }
+        return formatBlocks(doc, need(), (op.set ?? {}) as FormatSet, op.section);
+      }
       case "text": return editText(doc, { ...(op.text as TextEdit), ...(ids.length ? { ids } : {}) });
       case "table": return editTable(doc, need()[0], (op.table ?? {}) as TableEdit);
       case "wrap": {
         const w = op.wrap ?? { kind: "" };
+        // "Hide the code and the formula in a toggle called Details", one call for each: one toggle.
+        const last = this.changes.at(-1);
+        const made = w.title && last && !last.undone && last.op.action === "wrap" && op.turn && last.turn === op.turn
+          && last.op.wrap?.kind === w.kind && last.op.wrap.title === w.title ? locate(doc, last.landed[0] ?? "") : null;
+        if (made && need()[0] === made.list[made.at + 1]?.id) {
+          const r = moveBlocks(doc, ids, { id: made.list[made.at].id, side: "inside" }, { section: op.section });
+          return { ...r, data: { ...r.data, note: `Put in the “${w.title}” made just before it: one ${w.kind}, not two.` } };
+        }
         return wrapBlocks(doc, need(), w.kind, w, op.section);
       }
       case "unwrap": {
@@ -170,8 +192,8 @@ export class NoteRunner {
     }
     const landed = r.landed.filter((id) => locate(after, id));
     if (r.landed.length && !landed.length) throw new EditError("The editor did not take it.");
-    this.remember({ op, turn: op.turn || op.id, before, after, landed, undone: false });
-    return { ok: true, landed, ...(r.data ? { data: r.data } : {}) };
+    const key = this.remember({ op, turn: op.turn || op.id, before, after, landed, undone: false });
+    return { ok: true, landed, data: { ...r.data, change: key } };
   }
 
   private async page(op: NoteOp): Promise<OpResult> {
@@ -194,9 +216,11 @@ export class NoteRunner {
     return { ok: true, landed: [], data: { ...p } };
   }
 
-  private remember(c: Omit<Change, "key">): void {
-    this.changes.push({ key: `c${++this.count}`, ...c });
+  private remember(c: Omit<Change, "key">): string {
+    const key = `c${++this.count}`;
+    this.changes.push({ key, ...c });
     if (this.changes.length > KEPT_CHANGES) this.changes.shift();
+    return key;
   }
 
   /** One change taken back, or done again. Throws when that part was changed since. */
@@ -221,6 +245,8 @@ export class NoteRunner {
     let list: Change[];
     if (op.change) {
       list = pool.filter((c) => c.key === op.change || c.op.id === op.change);
+      // Named by something else ("last", its block): the last change of this request.
+      if (!list.length && !/^c\d+$/.test(op.change) && pool[0] && pool[0].turn === op.turn) list = pool.slice(0, 1);
       if (!list.length) return { ok: false, error: redo ? "that change is not one that was undone" : "there is no such change to take back (it was undone already, or the page was reloaded)" };
     } else if (op.steps) list = pool.slice(0, op.steps);
     else {

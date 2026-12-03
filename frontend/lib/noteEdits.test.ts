@@ -406,6 +406,34 @@ b</code></pre><blockquote>q</blockquote>`));
   });
 });
 
+describe("a box and a toggle", () => {
+  it("the only text of a box made a normal paragraph: the box is opened", async () => {
+    await load('<p>a</p><div data-type="callout" data-callout-type="TIP"><p>Page size.</p></div><p>b</p>');
+    const r = await format([id("Page size")], { type: "paragraph" });
+    expect(tree()).toEqual(["p a", "p Page size.", "p b"]);
+    expect(String(r.data?.note)).toContain("box itself is gone");
+  });
+  it("all the paragraphs of the note made paragraphs: boxes stay", async () => {
+    await load('<p>a</p><div data-type="callout" data-callout-type="TIP"><p>Page size.</p></div>');
+    await format([id("a"), id("Page size")], { type: "paragraph", text_color: "gray" });
+    expect(of("callout")).toHaveLength(1);
+  });
+  it("two wraps in the same toggle in one request: one toggle", async () => {
+    await load("<p>a</p><pre><code>x = 1</code></pre><p>z</p><p>b</p>");
+    const w = (t: string, turn = "t") => run({ action: "wrap", ids: [id(t)], wrap: { kind: "toggle", title: "Details" }, turn });
+    await w("x = 1"); await w("z"); await w("b", "later");
+    expect(tree()).toEqual(["p a", "> Details", "  code x = 1", "  p z", "> Details", "  p b"]);
+  });
+  it("a change is named in its result, and undone by that name or any other of this request", async () => {
+    await load("<p>a</p><p>b</p>");
+    const r = await run({ action: "delete", ids: [id("a")], turn: "t" });
+    expect(r.data?.change).toBe("c1");
+    await run({ action: "undo", change: "the last one", turn: "t" });
+    expect(tree()).toEqual(["p a", "p b"]);
+    expect((await run({ action: "undo", change: "c9", turn: "t" })).ok).toBe(false);
+  });
+});
+
 describe("undo and redo", () => {
   it("a block deleted in an earlier request and written again: told to undo it, once", async () => {
     await load("<p>one</p><blockquote>A filter is a compromise.</blockquote><p>three</p>");
