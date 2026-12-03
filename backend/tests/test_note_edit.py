@@ -42,7 +42,8 @@ def test_the_new_tools_are_for_a_page_that_can_apply_them():
     (["all bullets"], ["b2", "b3"]), (["all empty lines"], ["a5"]), (["every callout"], ["c1"]), (["all TIP callouts"], ["c1"]),
     (["all the images"], ["c4"]), (["all toggle headings"], ["b1"]), (["all to-dos", "all tables"], ["c5", "c3"]),
     (["all paragraphs"], ["a2", "a4", "c2"]), (["Memory"], ["a1"]), (["A page is 4 KB."], ["a4"]), (["all list items"], ["b2", "b3", "c5"]),
-    (["all diagrams"], ["c6"]),
+    (["all diagrams"], ["c6"]), (["2nd paragraph"], ["a4"]), (["the last heading"], ["b1"]), (["first h2"], ["a1"]),
+    (["third heading"], ["b1"]), (["last bullet"], ["b3"]),
 ])
 def test_blocks_are_found_however_they_are_named(ids, want):
     assert short(run("note.format", ids=ids, background="yellow")) == want
@@ -163,6 +164,14 @@ def test_a_whole_sentence():
     op = run("note.text", find="The details matter", whole="sentence", replace_with="")
     assert op["text"] == {"find": "The details matter", "replace": "", "whole": "sentence"}
     assert run("note.text", find="x", whole="paragraph", bold=True)["text"]["whole"] == "block"
+
+
+def test_the_end_of_a_list_is_after_its_last_item():
+    op = run("note.insert", place="end", of="000000b2", html="<ul><li>zfs</li></ul>")
+    assert op["after"][6:8] == "b3" and "inside" not in op
+    assert run("note.insert", place="inside", of="000000b2", html="<ul><li>zfs</li></ul>")["inside"][6:8] == "b2"
+    with pytest.raises(NoteOpError, match="There are 2 of those"):
+        run("note.delete", ids=["5th bullet"])
 
 
 def test_moving_says_where():

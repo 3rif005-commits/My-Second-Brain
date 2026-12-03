@@ -154,6 +154,31 @@ def _of_kind(turn: NoteTurn, what: str, scope: range | None) -> list[str] | None
     return out
 
 
+_ORDER = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6, "seventh": 7, "eighth": 8, "ninth": 9,
+          "tenth": 10, "last": -1, "final": -1, "second last": -2, "second to last": -2, "second-to-last": -2, "last but one": -2,
+          "premier": 1, "première": 1, "deuxième": 2, "troisième": 3, "dernier": -1, "dernière": -1}
+_ORDINAL = re.compile(r"(?:the\s+)?(" + "|".join(sorted(map(re.escape, _ORDER), key=len, reverse=True))
+                      + r"|\d+(?:st|nd|rd|th|e|er|ère|ème))\s+(.+)", re.I)
+
+
+def _counted(turn: NoteTurn, r: str, scope: range | None) -> list[str] | None:
+    """“2nd paragraph”, “last table”: the app counts. What is in a box or in columns is not
+    a paragraph of the note, an item under another is not an item of the list."""
+    m = _ORDINAL.fullmatch(r)
+    ids = _of_kind(turn, m.group(2), scope) if m else None
+    if not ids:
+        return None
+    n = _ORDER.get(m.group(1).lower()) or int(re.match(r"\d+", m.group(1)).group())
+    rows = [(i, turn.index(i)) for i in ids]
+    if not any(turn.outline[at].get("type") in ("heading", "table", "image", "codeBlock", "math", "callout", "interactive", "quote")
+               for _, at in rows):
+        low = min(turn.depth(at) for _, at in rows)
+        rows = [x for x in rows if turn.depth(x[1]) == low]
+    if n > len(rows) or -n > len(rows):
+        raise NoteOpError(f"There are {len(rows)} of those ({m.group(2)}): there is no {m.group(1)}.")
+    return [rows[n - 1 if n > 0 else n][0]]
+
+
 def find(turn: NoteTurn, ref: Any, *, scope: range | None = None) -> list[str]:
     """The blocks one reference names: an id, a run "id1..id2", a kind ("all h2"),
     "selection", or words that only one block has."""
@@ -175,6 +200,9 @@ def find(turn: NoteTurn, ref: Any, *, scope: range | None = None) -> list[str]:
     if m:
         a, b = turn.resolve(m.group(1)), turn.resolve(m.group(2))
         return turn.run(a, b)[0]
+    nth = _counted(turn, r, scope)
+    if nth:
+        return nth
     m = _ALL.match(r)
     kinds = _of_kind(turn, m.group(1) if m else r, scope) if (m or not re.fullmatch(r"\[?[0-9a-f-]{4,}\]?", low)) else None
     if m:
@@ -267,6 +295,9 @@ def _section(turn: NoteTurn, args: dict, ids: list[str], verb: str) -> bool:
     return False
 
 
+_ITEMS = ("bulletListItem", "numberedListItem", "checkListItem")
+
+
 def _where(turn: NoteTurn, args: dict, *, need: bool) -> dict:
     out = {}
     place = str(args.get("place") or "").strip().lower()
@@ -278,7 +309,15 @@ def _where(turn: NoteTurn, args: dict, *, need: bool) -> dict:
     elif place in ("start", "end", "top", "bottom"):
         # "The end of" a block is in it; "the start of" it, before what is in it.
         i = turn.index(find(turn, of)[0])
-        if place in ("end", "bottom"):
+        if place in ("end", "bottom") and turn.outline[i].get("type") in _ITEMS and not turn.under(i):
+            # The end of a list, named by one of its items.
+            last, d = i, turn.depth(i)
+            for j in range(i + 1, len(turn.outline)):
+                if turn.depth(j) < d or (turn.depth(j) == d and turn.outline[j].get("type") != turn.outline[i].get("type")):
+                    break
+                last = j if turn.depth(j) == d else last
+            args = {**args, "after": str(turn.outline[last]["id"])}
+        elif place in ("end", "bottom"):
             args = {**args, "inside": of}
         elif turn.under(i):
             args = {**args, "before": str(turn.outline[i + 1]["id"])}
@@ -333,7 +372,7 @@ def _these(turn: NoteTurn, ids: list[str]) -> str:
 # ── the tools ───────────────────────────────────────────────────────────────
 
 _IDS = {"type": "array", "items": {"type": "string"},
-        "description": "block ids from the outline. Also: \"id1..id2\" (a run), \"all\" (the whole note), \"all h2\", \"all bullets\", "
+        "description": "block ids from the outline. Also: \"id1..id2\" (a run), \"all\" (the whole note), \"2nd paragraph\" / \"last table\" (never count yourself: the app does), \"all h2\", \"all bullets\", "
                        "\"all callouts\", \"all images\", \"all empty\"…, \"selection\""}
 _WITHIN = {"type": "string", "description": "optional: a heading's id; \"all …\" means in that section only"}
 _SECTION = {"type": "boolean", "description": "for headings: true = the whole section under it too (how they are moved), false = its line only"}
