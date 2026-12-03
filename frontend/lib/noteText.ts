@@ -220,7 +220,7 @@ const BOXES = new Set(["callout", "columnList", "column"]);
 export function editText(doc: Block[], e: TextEdit): Edited {
   if (e.find === undefined && e.replace !== undefined) throw new EditError("Say which words to replace (`find`).");
   if (e.find !== undefined && !e.find) throw new EditError("`find` is empty.");
-  if (!e.style && e.replace === undefined) throw new EditError("Say what to put instead (`replace`) or how to show it (bold, color…).");
+  if (!e.style && e.replace === undefined) throw new EditError("Say what to put instead (`replace_with`) or how to show it (bold, color…).");
   const re = e.find === undefined ? null : searchFor(e);
   let only: Set<string> | null = null;
   if (e.ids) {
@@ -308,8 +308,16 @@ function editOwn(b: Block, e: TextEdit, re: RegExp | null, n: Counter): Block {
     return s === v ? b : { ...b, content: [{ type: "text", text: s, styles: {} }] };
   }
   if (!Array.isArray(b.content)) return b;
-  const got = editUnits(toUnits(b.content), e, re, n);
-  return got ? { ...b, content: fromUnits(neat(got, e)) } : b;
+  const units = toUnits(b.content);
+  const got = editUnits(units, e, re, n);
+  if (!got) return b;
+  // All its words without a colour: the block's own colour goes too.
+  let own = b.props;
+  for (const k of ["textColor", "backgroundColor"] as const) {
+    const whole = !re || (units.length > 0 && units.map((u) => u.s).join("").trim() === e.find?.trim());
+    if (whole && e.style?.[k] === "default" && own?.[k] && own[k] !== "default") own = { ...own, [k]: "default" };
+  }
+  return { ...b, props: own, content: fromUnits(neat(got, e)) };
 }
 
 /** In code or a formula: the words as they are (its case kept), \frac is not "frac". */

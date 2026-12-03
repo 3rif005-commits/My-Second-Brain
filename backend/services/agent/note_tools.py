@@ -24,7 +24,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 NAMES = {"note.insert", "note.replace", "note.delete", "note.insert_live",
-         "note.read", "note.move", "note.undo"}
+         "note.read", "note.move", "note.undo",
+         # A page that changes blocks in place (note_edit.py).
+         "note.format", "note.text", "note.table", "note.wrap", "note.page"}
 #: Need a page that answers (client_calls): a page loaded before 2026-12-02 can't.
 ACK_ONLY = {"note.read", "note.move", "note.undo"}
 
@@ -55,6 +57,15 @@ class NoteTurn:
     #: Tokens put straight into the note (so the reply needn't carry them).
     placed: set[str] = field(default_factory=set)
     guide: "GuideTurn | None" = None
+    #: What the page can apply: 2 = blocks changed in place (note_edit.py).
+    version: int = 0
+    #: This request, so one undo takes back all it changed.
+    turn_id: str = ""
+    title: str = ""
+    #: {ids, text?, cursor?}: what the student has selected, where their cursor is.
+    selection: dict = field(default_factory=dict)
+    #: The chat's changes since the page was opened: [{id, what, undone}].
+    changes: list[dict] = field(default_factory=list)
 
     def ids(self) -> list[str]:
         return [str(b.get("id")) for b in self.outline if b.get("id")]
@@ -132,9 +143,12 @@ _KINDS = {"bulletListItem": "bullet", "numberedListItem": "numbered", "checkList
           "math": "formula", "checkpoint": "source pill"}
 
 
-def _line(b: dict) -> str:
+def _line(b: dict, width: int = 110) -> str:
     bid = str(b.get("id") or "")[:SHORT]
     depth = int(b.get("depth") or 0)
+    pad = "  " * min(depth, 6)
+    if b.get("empty"):
+        return f"{pad}[{bid}] empty line"
     kind = _KINDS.get(str(b.get("type")), str(b.get("type") or "block"))
     if b.get("type") == "heading":
         kind = f"h{b.get('level') or 2}"
@@ -143,12 +157,33 @@ def _line(b: dict) -> str:
     # no answer in the outline, live 2026-12-02).
     if b.get("kind"):
         kind += f" {b['kind']}"
+    if b.get("icon"):
+        kind += f" {b['icon']}"
     if b.get("toggle"):
         kind += " toggle"
+    if b.get("type") == "checkListItem" and b.get("checked") is not None:
+        kind += " ☑" if b["checked"] else " ☐"
     if b.get("color"):
         kind += f" {b['color']}"
-    text = re.sub(r"\s+", " ", str(b.get("text") or "")).strip()[:110]
-    return f"{'  ' * min(depth, 6)}[{bid}] {kind}" + (f": {text}" if text else "")
+    if b.get("bg"):
+        kind += f" bg-{b['bg']}"
+    if b.get("align"):
+        kind += f" {b['align']}"
+    if b.get("width"):
+        kind += f" width {b['width']}%"
+    text = str(b.get("text") or "")
+    text = text.replace("\n", " ⏎ ") if b.get("type") == "codeBlock" else text
+    text = re.sub(r"\s+", " ", text).strip()
+    text = text[:width] + ("…" if len(text) > width else "")
+    return f"{pad}[{bid}] {kind}" + (f": {text}" if text else "")
+
+
+#: A note short enough to show whole: what it says can be changed without reading it.
+WHOLE_NOTE = 9_000
+
+
+def _width(outline: list[dict]) -> int:
+    return 1500 if sum(len(str(b.get("text") or "")) for b in outline) <= WHOLE_NOTE else 110
 
 
 def _runs(outline: list[dict]) -> list[list[int]]:
@@ -178,8 +213,9 @@ def render_outline(turn: NoteTurn, budget: int = OUTLINE_LINES) -> str:
     out = turn.outline
     if not out:
         return "(the note is empty)"
+    wide = _width(out)
     if len(out) <= budget:
-        return "\n".join(_line(b) for b in out)
+        return "\n".join(_line(b, wide if b.get("type") != "table" else max(wide, 640)) for b in out)
     runs = _runs(out)
     heads = len(out) - sum(len(r) for r in runs)
     keep = 0
@@ -312,7 +348,25 @@ SCHEMAS: list[dict] = [
 ]
 
 
+def notice(turn: NoteTurn) -> str:
+    if turn.version >= 2:
+        from services.agent import note_edit
+        return note_edit.NOTICE
+    return NOTICE
+
+
+def around(turn: NoteTurn) -> str:
+    """Besides the outline: the note's title, what is selected, what the chat changed."""
+    if turn.version < 2:
+        return ""
+    from services.agent import note_edit
+    return note_edit.context(turn)
+
+
 def schemas(turn: NoteTurn) -> list[dict]:
+    if turn.version >= 2:
+        from services.agent import note_edit
+        return note_edit.SCHEMAS
     return [t for t in SCHEMAS if turn.acks or t["name"] not in ACK_ONLY]
 
 
@@ -583,6 +637,11 @@ def execute(tool: str, args: dict, turn: NoteTurn,
     """→ (what the model is told, the operation for the browser)."""
     if tool in ACK_ONLY and not turn.acks:
         raise NoteOpError("This page is an older version: ask the student to reload it.")
+    if turn.version >= 2:
+        from services.agent import note_edit
+        what, op = note_edit.execute(tool, args, turn, worksheet)
+        op = {**op, "note_id": turn.note_id, "turn": turn.turn_id, "summary": what[0].upper() + what[1:]}
+        return {"proposed": what, "status": "shown to the student, who keeps or undoes it"}, op
     through = args.get("through") not in (None, "")
     if tool == "note.read":
         bid = turn.resolve(args.get("id"))
@@ -696,7 +755,7 @@ READ_CAP = 14_000
 def applied(op: dict, answer: dict, turn: NoteTurn) -> dict:
     """What the model is told once the browser has applied a change: what it did and
     the blocks it made, with their ids — the next change needs them."""
-    before = {(b.get("id"), b.get("type"), b.get("text")) for b in turn.outline}
+    before = {json.dumps(b, sort_keys=True) for b in turn.outline}
     if answer.get("outline") is not None:
         turn.outline = list(answer["outline"])
     if op["action"] == "read":
@@ -709,13 +768,14 @@ def applied(op: dict, answer: dict, turn: NoteTurn) -> dict:
     if landed:
         roots = set(landed)
         lines, under = [], None
+        wide = 640 if len(landed) <= 4 else 110
         for b in turn.outline:
             d = int(b.get("depth") or 0)
             if str(b.get("id")) in roots:
                 under = d if under is None or d <= under else under
-                lines.append(_line(b))
+                lines.append(_line(b, wide))
             elif under is not None and d > under:
-                lines.append(_line(b))
+                lines.append(_line(b, 110))
             else:
                 under = None
         out["now_in_the_note"] = lines[:LANDED_LINES]
@@ -727,7 +787,7 @@ def applied(op: dict, answer: dict, turn: NoteTurn) -> dict:
         # What came back, as it is now: the reply said "restored as a green quote" of a
         # plain line (live 2026-12-02).
         back = [_line(b) for b in turn.outline
-                if (b.get("id"), b.get("type"), b.get("text")) not in before]
+                if json.dumps(b, sort_keys=True) not in before]
         out["back_in_the_note"] = back[:20] or "nothing new: what the change had added is gone again"
     return out
 

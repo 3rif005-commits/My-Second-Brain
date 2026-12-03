@@ -382,9 +382,29 @@ export function wrapBlocks(doc: Block[], ids: string[], kind: string, o: WrapOpt
 export function unwrapBlocks(doc: Block[], ids: string[]): Edited {
   let out = doc;
   const landed: string[] = [];
+  const asked = new Set(ids);
   for (const id of ids) {
     const p = must(out, id);
     const b = p.list[p.at];
+    const isBox = ["columnList", "column", "callout"].includes(b.type) || (b.children ?? []).length;
+    const box = [...p.parents].reverse().find((x) => x.type !== "column");
+    if (!isBox && box) {
+      // What is in a box, named instead of the box: the box opened when that is all it
+      // holds, else the block taken out of it.
+      const inside = box.type === "columnList" ? box.children.flatMap((c: Block) => c.children ?? []) : box.children;
+      if (inside.every((x: Block) => asked.has(x.id))) {
+        if (id === inside[0].id) {
+          const r = unwrapBlocks(out, [box.id]);
+          out = r.doc;
+          landed.push(...r.landed.filter((x) => !landed.includes(x)));
+        }
+      } else {
+        const last = [...ids].slice(0, ids.indexOf(id)).reverse().find((x) => landed.includes(x));
+        out = tidy(place(removeIds(out, new Set([id])), { id: last ?? box.id, side: "after" }, [b]));
+        landed.push(id);
+      }
+      continue;
+    }
     let inner: Block[];
     if (b.type === "columnList") inner = (b.children ?? []).flatMap((c: Block) => c.children ?? []);
     else if (b.type === "column") throw new EditError("Use the columns' own id.");

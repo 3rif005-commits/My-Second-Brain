@@ -455,7 +455,7 @@ async def _stream_openai(client: httpx.AsyncClient, url: str, headers: dict,
                          model: str, messages: list[dict], tools: list[dict],
                          max_tokens: int, think: bool | None = None,
                          force_tool: bool = False) -> AsyncIterator[dict[str, Any]]:
-    history = _openai_history(messages)
+    history = _openai_history(messages, signed="googleapis.com" in url)
     if "openrouter.ai" in url and _cache_on():
         history = openrouter_cache_marks(model, history)
     payload: dict[str, Any] = {"model": model, "messages": history,
@@ -508,11 +508,17 @@ async def _stream_openai(client: httpx.AsyncClient, url: str, headers: dict,
 
             for tc in delta.get("tool_calls", []) or []:
                 idx = tc.get("index", 0)
+                # Some gateways number every call 0: another id is another call.
+                if tc.get("id") and idx < len(pending) and pending[idx]["id"] not in ("", tc["id"]):
+                    idx = next((i for i, s in enumerate(pending) if s["id"] == tc["id"]), len(pending))
                 while len(pending) <= idx:
                     pending.append({"id": "", "name": "", "args": ""})
                 slot = pending[idx]
                 if tc.get("id"):
                     slot["id"] = tc["id"]
+                # Gemini signs its calls and refuses the next round without the signature.
+                if tc.get("extra_content"):
+                    slot["extra"] = tc["extra_content"]
                 fn = tc.get("function") or {}
                 if fn.get("name"):
                     if not slot["name"]:
@@ -529,15 +535,20 @@ async def _stream_openai(client: httpx.AsyncClient, url: str, headers: dict,
     # OpenAI only completes tool calls at the end of the stream.
     for slot in pending:
         yield {"type": "tool_call", "id": slot["id"], "name": slot["name"],
-               "arguments": slot["args"] or "{}"}
+               "arguments": slot["args"] or "{}",
+               **({"extra": slot["extra"]} if slot.get("extra") else {})}
     yield {"type": "stop", "reason": _stop_reason(finish)}
 
 
-def _openai_history(messages: list[dict]) -> list[dict]:
+def _openai_history(messages: list[dict], signed: bool = False) -> list[dict]:
     """Pass tool plumbing through untouched; convert only the parts the
-    multimodal converter understands."""
+    multimodal converter understands. `signed`: Gemini's call signatures go back
+    to Gemini, and to nobody else."""
     out = []
     for m in messages:
+        if m.get("tool_calls") and not signed and any("extra_content" in c for c in m["tool_calls"]):
+            m = {**m, "tool_calls": [{k: v for k, v in c.items() if k != "extra_content"}
+                                     for c in m["tool_calls"]]}
         if m.get("role") == "tool" or m.get("tool_calls"):
             out.append(m)
         else:

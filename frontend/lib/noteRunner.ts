@@ -22,6 +22,8 @@ export interface RunnerEditor extends EditorLike {
 
 /** A change the chat made, and what taking it back needs. */
 export interface Change {
+  /** Its name for the chat ("c3"): some gateways number calls from 0 in every reply. */
+  key: string;
   op: NoteOp;
   /** Which request it was part of. */
   turn: string;
@@ -36,6 +38,7 @@ const KEPT_CHANGES = 60;
 
 export class NoteRunner {
   changes: Change[] = [];
+  private count = 0;
   constructor(private ed: RunnerEditor) {}
 
   /** The blocks of the last changes still standing (the tint). */
@@ -43,7 +46,7 @@ export class NoteRunner {
     return this.changes.flatMap((c) => (c.undone || skip(c.op.id) ? [] : c.landed));
   }
 
-  change(opId: string): Change | undefined { return this.changes.find((c) => c.op.id === opId); }
+  change(opId: string): Change | undefined { return [...this.changes].reverse().find((c) => c.op.id === opId); }
 
   async read(op: NoteOp): Promise<OpResult> {
     const doc = this.ed.document;
@@ -151,8 +154,8 @@ export class NoteRunner {
     return { ok: true, landed: [], data: { ...p } };
   }
 
-  private remember(c: Change): void {
-    this.changes.push(c);
+  private remember(c: Omit<Change, "key">): void {
+    this.changes.push({ key: `c${++this.count}`, ...c });
     if (this.changes.length > KEPT_CHANGES) this.changes.shift();
   }
 
@@ -177,7 +180,7 @@ export class NoteRunner {
     if (redo) pool.reverse();
     let list: Change[];
     if (op.change) {
-      list = pool.filter((c) => c.op.id === op.change || c.op.id.startsWith(op.change!));
+      list = pool.filter((c) => c.key === op.change || c.op.id === op.change);
       if (!list.length) return { ok: false, error: redo ? "that change is not one that was undone" : "there is no such change to take back (it was undone already, or the page was reloaded)" };
     } else if (op.steps) list = pool.slice(0, op.steps);
     else {

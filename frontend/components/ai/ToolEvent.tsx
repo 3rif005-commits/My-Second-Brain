@@ -38,6 +38,11 @@ const TOOLS: Record<string, [string, string]> = {
   "note.replace":       ["✏️", "rewrite in the note"],
   "note.delete":        ["➖", "remove from the note"],
   "note.move":          ["↕️", "move in the note"],
+  "note.format":        ["🎨", "format the note"],
+  "note.text":          ["🔤", "change words in the note"],
+  "note.table":         ["▦", "change a table"],
+  "note.wrap":          ["🗂️", "put blocks in a box"],
+  "note.page":          ["🏷️", "rename the note"],
   "note.undo":          ["↩️", "take a change back"],
   "note.insert_live":   ["📈", "add a live block"],
   // Its study guide or worksheet, written by the note's own writer

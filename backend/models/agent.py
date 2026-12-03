@@ -149,6 +149,12 @@ class AgentRequest(BaseModel):
     # The page answers each note change (services/agent/client_calls.py), so the
     # model is told what really happened. False: a page loaded before it could.
     client_acks: bool = False
+    # What the page can apply to the open note (frontend/lib/noteOps.ts NOTE_OPS_VERSION),
+    # its title, what the student has selected in it, and the chat's changes to it.
+    note_ops_version: int = 0
+    note_title: str = Field(default="", max_length=400)
+    note_selection: dict | None = None
+    note_changes: list[dict] = Field(default_factory=list, max_length=40)
     # The page carrying on a request that one message's limit cut (engine.TURN_SECONDS):
     # how many times it has.
     continues: int = 0

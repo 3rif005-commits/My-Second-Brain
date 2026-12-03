@@ -143,6 +143,11 @@ _TOOL_MIN_TIER: dict[str, Tier] = {
     "note.read":                Tier.INTERNAL_API,
     "note.move":                Tier.INTERNAL_API,
     "note.undo":                Tier.INTERNAL_API,
+    "note.format":              Tier.INTERNAL_API,
+    "note.text":                Tier.INTERNAL_API,
+    "note.table":               Tier.INTERNAL_API,
+    "note.wrap":                Tier.INTERNAL_API,
+    "note.page":                Tier.INTERNAL_API,
     # Hands a worksheet part to the note's solver (the student keeps or goes back).
     "worksheet.solve":          Tier.INTERNAL_API,
     "worksheet.add_question":   Tier.INTERNAL_API,

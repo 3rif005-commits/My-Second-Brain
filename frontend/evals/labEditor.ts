@@ -5,7 +5,6 @@ import { flushSync } from "react-dom";
 // @ts-ignore — @blocknote/core ships an empty index.d.ts (upstream bug)
 import { BlockNoteEditor } from "@blocknote/core";
 import { multiColSchema } from "@/components/editor/noteSchema";
-import { compactBlockHtml } from "@/components/editor/editorAI";
 import { parseDraft } from "@/components/editor/draftHtml";
 import { NoteRunner } from "@/lib/noteRunner";
 import { writableHtml } from "@/lib/writableHtml";
@@ -40,7 +39,7 @@ export async function makeLab(html: string | Any[], title = "Lab note"): Promise
     replaceBlocks: (remove, insert) => editor.replaceBlocks(remove, insert),
     updateBlock: (id, update) => editor.updateBlock(id, update),
     parse: (draft) => parseDraft(editor, draft, true),
-    html: async (blocks) => compactBlockHtml(await writableHtml(blocks, own, true)),
+    html: (blocks) => writableHtml(blocks, own, true),
     title: () => lab.title,
     setTitle: (t) => { lab.title = t; },
   });

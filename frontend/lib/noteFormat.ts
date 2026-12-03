@@ -172,7 +172,7 @@ function change(doc: Block[], id: string, set: FormatSet): { doc: Block[]; ids: 
   if (b.type === "divider" && want === "paragraph") return put([{ ...para([]), id: b.id }]);
   if (!TEXT.has(b.type)) {
     if (want === "toggleListItem") return put([{ id: b.id, type: want, props: {}, content: textRun(set.title || String(b.props?.caption || b.props?.title || "Details")), children: [{ ...b, id: newId() }] }]);
-    throw new EditError(`${name(b)} can't become ${NAMES[want] ?? want}: write the new form with note.replace`);
+    throw new EditError(`${name(b)} can't become ${NAMES[want] ?? want} by itself: write the new form with note.replace`);
   }
   const next = retype(b, want, set);
   let out = put([next]);
@@ -264,11 +264,13 @@ const WHAT: [keyof FormatSet, (b: Block) => boolean, string][] = [
 export function formatBlocks(doc: Block[], ids: string[], set: FormatSet, section = false): Edited {
   const out: Out = { doc, landed: [], skipped: [] };
   let todo: string[] = [];
+  const s: FormatSet = { ...set };
+  // A section made collapsible, or given a level: its heading's business alone.
+  const whole = section && s.toggle === undefined && s.level === undefined && s.type !== "heading" && s.type !== "toggle";
   for (const id of ids) {
     const p = must(doc, id);
-    for (const b of section ? sectionRun(p.list, p.at) : [p.list[p.at]]) if (!todo.includes(b.id)) todo.push(b.id);
+    for (const b of whole ? sectionRun(p.list, p.at) : [p.list[p.at]]) if (!todo.includes(b.id)) todo.push(b.id);
   }
-  const s: FormatSet = { ...set };
   if (s.callout && !s.type && !todo.some((id) => find(doc, id)?.type === "callout")) s.type = "callout";
   if (s.level !== undefined && !s.type && todo.some((id) => find(doc, id)?.type !== "heading")) s.type = "heading";
   // A list put in a box goes in one box, as the list it is.
@@ -337,8 +339,9 @@ export function formatBlocks(doc: Block[], ids: string[], set: FormatSet, sectio
     if (why.length) out.skipped.push(`${id.slice(0, 8)}: ${[...new Set(why)].join("; ")}`);
     if (out.doc !== before) out.landed.push(...mine.filter((x) => locate(out.doc, x)));
   }
-  if (!out.landed.length && out.skipped.length) throw new EditError([...new Set(out.skipped.map((x) => x.replace(/^\w+: /, "")))].join("; ") + ".");
-  return { doc: tidy(out.doc), landed: out.landed, ...(out.skipped.length ? { data: { not_changed: out.skipped.slice(0, 8) } } : {}) };
+  if (!out.landed.length && out.skipped.length) throw new EditError([...new Set(out.skipped.map((x) => x.replace(/^\w+: /, "")))].join("; ")
+    + (out.skipped.some((x) => /note\.|\(type/.test(x)) ? "." : ". There is no other way here: leave it as it is and tell the student."));
+  return { doc: tidy(out.doc), landed: out.landed, ...(out.skipped.length ? { data: { could_not_change: out.skipped.slice(0, 8), so: "the others are done; leave these as they are and tell the student why" } } : {}) };
 }
 
 function sized(b: Block, percent: number): Block | string {

@@ -23,7 +23,6 @@ import { askChat } from "@/lib/askChat";
 import { sendAck } from "@/lib/chatAck";
 import { placeSourceItems } from "@/lib/answerToHtml";
 import type { SourceInsert } from "@/lib/sourceInserts";
-import { compactBlockHtml } from "@/components/editor/editorAI";
 import { useNoteUnits, type UnitHooks } from "./useNoteUnits";
 import { createOrderedSave } from "@/lib/orderedSave";
 import {
@@ -645,7 +644,7 @@ export function NotePane({
         removeBlocks: (blockIds) => now().removeBlocks(blockIds),
         replaceBlocks: (remove, insert) => now().replaceBlocks(remove, insert),
         updateBlock: (id, update) => now().updateBlock(id, update),
-        html: async (blocks) => compactBlockHtml(await now().html(blocks)),
+        html: (blocks) => now().html(blocks),
         parse: (html, op) => {
           for (const r of (op.inserts ?? []) as SourceInsert[]) sourceItems.current.set(r.token, r);
           return now().parse(html.includes("[[src:") ? placeSourceItems(html, [...sourceItems.current.values()], note.id) : html, op);
@@ -662,7 +661,7 @@ export function NotePane({
         return {
           title: titleRef.current,
           selection: editorRef.current?.selection() ?? undefined,
-          changes: (r?.changes ?? []).slice(-12).map((c) => ({ id: c.op.id, what: c.op.summary.slice(0, 160), undone: c.undone })),
+          changes: (r?.changes ?? []).slice(-12).map((c) => ({ id: c.key, what: c.op.summary.slice(0, 160), undone: c.undone })),
         };
       },
       look: async () => {

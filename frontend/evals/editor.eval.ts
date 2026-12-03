@@ -12,7 +12,7 @@ let lab: Lab;
 let selection: Any = null;
 const context = () => ({
   title: lab.title, selection,
-  changes: lab.runner.changes.slice(-12).map((c) => ({ id: c.op.id, what: c.op.summary, undone: c.undone })),
+  changes: lab.runner.changes.slice(-12).map((c) => ({ id: c.key, what: c.op.summary, undone: c.undone })),
 });
 
 async function handle(m: Any): Promise<Any> {

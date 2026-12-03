@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 import urllib.request
 from dataclasses import dataclass, field
@@ -13,7 +14,8 @@ from evals.note_edit.note import FIXTURES, Note
 
 NOTE_ID = "00000000-0000-4000-8000-00000000lab0"
 USER = "lab-user"
-PORT = 8799
+PORT = int(os.environ.get("NOTE_LAB_PORT", 8799))
+OLD_TOOLS = False
 
 
 def post(payload: dict) -> dict:
@@ -96,7 +98,9 @@ async def run_case(case: dict, provider, registry, *, show: bool = False) -> Run
         for message in case["say"]:
             now = post({"cmd": "doc"})
             user = ChatMessage(role="user", content=f"{receipt}\n\n{message}" if receipt else message)
-            extra = {k: now[k] for k in ("note_ops_version", "note_title") if k in now}
+            c = now.get("context") or {}
+            extra = {"note_ops_version": 0 if OLD_TOOLS else 2, "note_title": c.get("title") or "",
+                     "note_selection": c.get("selection"), "note_changes": c.get("changes") or []}
             request = AgentRequest(messages=[*history, user], query=message, mode=Mode.API, surface="workspace",
                                    current_note_id=NOTE_ID, note_outline=now["outline"], client_acks=True, **extra)
             t = Turn()
@@ -158,7 +162,7 @@ def provider_named(name: str):
                         chat_model="qwen/qwen3.8-27b", label="lab", capabilities={"text"})
     if name == "free":
         return next(x for x in env if "openrouter" in (x.base_url or ""))
-    if name.startswith("gemini"):           # free tier; each model has its own daily allowance
+    if name.startswith(("gemini", "gemma")):           # free tier; each model has its own daily allowance
         p = next(x for x in env if x.provider == "gemini")
         return Provider("openai_compatible", api_key=p.api_key, label="lab", capabilities={"text"},
                         base_url="https://generativelanguage.googleapis.com/v1beta/openai", chat_model=name)

@@ -19,7 +19,7 @@ const KEPT: Record<string, string> = {
 };
 const LISTS = new Set(["bulletListItem", "numberedListItem", "checkListItem"]);
 const DROP = ["data-nesting-level", "data-level", "data-is-toggleable", "data-is-open", "open",
-  "data-language", "data-index", "data-callout-icon"];
+  "data-language", "data-index", "data-callout-icon", "data-checked", "target", "rel"];
 
 const keptLabel = (b: AnyBlock): string => {
   const p = b.props ?? {};
@@ -48,6 +48,28 @@ export async function writableHtml(blocks: AnyBlock[], own: (b: AnyBlock) => Pro
       p.textContent = `$$${String(b.props?.latex ?? "").trim()}$$`;
       return [p];
     }
+    if (b.type === "columnList") {
+      // Columns export only with what is in them: written here, side by side.
+      const list = doc.createElement("div");
+      list.setAttribute("data-type", "columns");
+      for (const c of b.children ?? []) {
+        const col = doc.createElement("div");
+        col.setAttribute("data-type", "column");
+        if (c.props?.width && c.props.width !== 1) col.setAttribute("data-width", String(c.props.width));
+        col.append(...await many(c.children ?? []));
+        list.append(col);
+      }
+      return [list];
+    }
+    if (b.type === "column") return many(b.children ?? []);
+    if (chat && b.type === "codeBlock") {
+      const pre = doc.createElement("pre");
+      const code = doc.createElement("code");
+      code.className = `language-${b.props?.language || "text"}`;
+      code.textContent = (b.content ?? []).map((c: AnyBlock) => c.text ?? "").join("");
+      pre.append(code);
+      return [pre];
+    }
     const made = doc.createElement("div");
     made.innerHTML = compactBlockHtml(await own({ ...b, children: [] }));
     // The editor ends an export with an empty paragraph when the last block isn't text.
@@ -59,7 +81,13 @@ export async function writableHtml(blocks: AnyBlock[], own: (b: AnyBlock) => Pro
       for (const el of made.querySelectorAll('[data-inline-content-type="inlineMath"]')) {
         el.replaceWith(doc.createTextNode(`$${el.getAttribute("data-latex") ?? ""}$`));
       }
-      for (const el of made.querySelectorAll("*")) for (const a of DROP) el.removeAttribute(a);
+      for (const el of made.querySelectorAll("*")) {
+        for (const a of DROP) el.removeAttribute(a);
+        // The alignment in the form the editor reads it.
+        const side = el.getAttribute("data-text-alignment");
+        if (side) { el.removeAttribute("data-text-alignment"); el.setAttribute("style", `text-align:${side}`); }
+      }
+      if (b.type === "callout" && b.props?.calloutIcon) made.firstElementChild?.setAttribute("data-callout-icon", b.props.calloutIcon);
       for (const p of made.querySelectorAll("li > p, td > p, th > p, summary > p")) {
         p.replaceWith(...p.childNodes);
       }

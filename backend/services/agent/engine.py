@@ -111,12 +111,18 @@ ANSWER_ONLY_TOOL = {
 
 _DONE_VERBS = (r"inserted|added|removed|deleted|replaced|drawn|drew|written|wrote|created|"
                r"updated|put|placed|moved|cleared|solved|ran|started|fixed|rewritten|plotted|"
-               r"extracted|generated|made")
+               r"extracted|generated|made|changed|renamed|colou?red|recolou?red|formatted|converted|"
+               r"turned|sorted|reordered|swapped|duplicated|copied|merged|highlighted|bolded|ticked|"
+               r"cent(?:er|r)ed|aligned|wrapped|resized|undone|restored|reverted")
 _DO_VERBS = (r"insert|add|remove|delete|replace|draw|write|create|update|put|place|move|"
-             r"clear|solve|run|start|fix|rewrite|plot|extract|generate|continue|proceed")
+             r"clear|solve|run|start|fix|rewrite|plot|extract|generate|continue|proceed|"
+             r"change|rename|colou?r|format|convert|turn|sort|reorder|swap|duplicate|copy|merge|"
+             r"highlight|bold|tick|cent(?:er|re)|align|wrap|resize|undo|restore|revert")
 _DOING_VERBS = (r"inserting|adding|removing|deleting|replacing|drawing|writing|creating|"
                 r"updating|putting|placing|moving|clearing|solving|running|starting|fixing|"
-                r"rewriting|plotting|extracting|generating")
+                r"rewriting|plotting|extracting|generating|changing|renaming|colou?ring|formatting|"
+                r"converting|turning|sorting|reordering|swapping|duplicating|copying|merging|"
+                r"highlighting|aligning|wrapping|resizing|undoing|restoring|reverting")
 _ADV = r"(?:(?:now|just|also|first|then|go ahead and|carefully|properly|directly)\s+)*"
 #: A reply that says a change was made, or is being made, right now.
 CLAIM = re.compile(
@@ -408,7 +414,7 @@ def units_job_reply(result: dict, *, can_solve: bool) -> str:
 def _turn_context(skill_bodies: list[str], knowledge_xml: str,
                   workspace_sources: str | None = None,
                   today: str | None = None,
-                  open_note: str | None = None,
+                  open_note: str | None = None, note_context: str = "",
                   worksheet_plan: str | None = None,
                   guide_plan: str | None = None) -> str:
     """The per-message part of a chat turn, in the order the system prompt
@@ -426,6 +432,8 @@ def _turn_context(skill_bodies: list[str], knowledge_xml: str,
     if open_note is not None:
         # The note beside the chat, as the editor holds it: what note.* ids point at.
         parts.append(f"<open_note>\n{untrusted(open_note)}\n</open_note>")
+        if note_context:
+            parts.append(note_context)
     if worksheet_plan is not None:
         parts.append(f"<worksheet_plan>\n{untrusted(worksheet_plan)}\n</worksheet_plan>")
     if guide_plan is not None:
@@ -708,8 +716,11 @@ async def _routed_turn(request: AgentRequest, user_id: str,
     note_turn: note_tools.NoteTurn | None = None
     if workspace_note and request.note_outline is not None \
             and privacy.check_note(workspace_note, ws_title):
-        note_turn = note_tools.NoteTurn(workspace_note, list(request.note_outline),
-                                        acks=request.client_acks)
+        note_turn = note_tools.NoteTurn(
+            workspace_note, list(request.note_outline), acks=request.client_acks,
+            version=request.note_ops_version if request.client_acks else 0,
+            turn_id=uuid.uuid4().hex[:12], title=request.note_title,
+            selection=dict(request.note_selection or {}), changes=list(request.note_changes))
     # The note's worksheet plan, when it has one: the chat hands solving to it.
     worksheet_turn: note_tools.WorksheetTurn | None = None
     if note_turn is not None:
@@ -771,7 +782,7 @@ async def _routed_turn(request: AgentRequest, user_id: str,
     if workspace_note:
         system_prompt += "\n\n" + WORKSPACE_NOTICE
     if note_turn is not None:
-        system_prompt += "\n\n" + note_tools.NOTICE
+        system_prompt += "\n\n" + note_tools.notice(note_turn)
     if worksheet_turn is not None:
         system_prompt += "\n\n" + note_tools.WORKSHEET_NOTICE
     if note_turn is not None and note_turn.guide is not None:
@@ -788,6 +799,7 @@ async def _routed_turn(request: AgentRequest, user_id: str,
         workspace_sources if workspace_note else None,
         today=datetime.now(timezone.utc).strftime("%A %d %B %Y (UTC)"),
         open_note=note_tools.render_outline(note_turn) if note_turn is not None else None,
+        note_context=note_tools.around(note_turn) if note_turn is not None else "",
         worksheet_plan=(note_tools.render_plan(worksheet_turn, set(note_turn.ids()))
                         if worksheet_turn is not None and note_turn is not None else None),
         guide_plan=(note_tools.render_guide(note_turn.guide, note_turn)
@@ -1200,7 +1212,7 @@ class _Round:
 
 
 #: What the student reads while the model is still writing a call's content.
-_PREPARING = {"note.insert": "Preparing what goes in the note…", "note.replace": "Preparing the change…",
+_PREPARING = {"note.insert": "Preparing what goes in the note…", "note.table": "Preparing the table…", "note.replace": "Preparing the change…",
               "note.insert_live": "Preparing the live block…", "brain.create_note": "Preparing the new note…"}
 
 
@@ -1234,7 +1246,8 @@ async def _model_round(chain: list[Provider], messages: list[dict], tools: list[
                             yield _ev({"type": "status", "content": _PREPARING[ev["name"]]})
                     elif ev["type"] == "tool_call":
                         out.calls.append({"id": ev["id"], "name": ev["name"],
-                                          "args_buf": ev["arguments"]})
+                                          "args_buf": ev["arguments"],
+                                          **({"extra": ev["extra"]} if ev.get("extra") else {})})
                     elif ev["type"] == "stop":
                         out.stop = ev.get("reason") or ""
                 if not round_usage.reported:
@@ -2017,8 +2030,9 @@ async def _stream_loop(
                 seen_calls[call_key] = True
                 if not reading:
                     record.did(slot["id"], tool, note_op["summary"])
-                    # The note is different now: what was read of it may be read again.
-                    for k in [k for k in seen_calls if k.startswith("note.read")]:
+                    # The note is different now: what was read of it may be read again, and
+                    # an earlier change made again (undone in between, say).
+                    for k in [k for k in seen_calls if k.startswith("note.") and k != call_key]:
                         seen_calls.pop(k)
                 _answer(slot, _tool_message_content(note_op["summary"], result,
                                                     READ_RESULT_CAP if reading else TOOL_RESULT_CHAR_CAP))
@@ -2060,6 +2074,7 @@ async def _stream_loop(
             "tool_calls": [{
                 "id": s["id"], "type": "function",
                 "function": {"name": s["name"], "arguments": s["args_buf"] or "{}"},
+                **({"extra_content": s["extra"]} if s.get("extra") else {}),
             } for s in pending_tool_calls],
         })
         messages_payload.extend(tool_messages)
