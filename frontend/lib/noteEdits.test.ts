@@ -90,6 +90,20 @@ describe("titles' numbers", () => {
   });
 });
 
+describe("a list sorted by the app", () => {
+  it("from A to Z, from Z to A, reversed; nested items go along", async () => {
+    await load("<ul><li>Zebra<ul><li>stripes</li></ul></li><li>apple</li><li>Item 10</li><li>Item 9</li></ul>");
+    const top = () => doc().filter((b: Any) => b.type === "bulletListItem").map(words);
+    const ids = doc().filter((b: Any) => b.type === "bulletListItem").map((b: Any) => b.id);
+    await run({ action: "move", ids, sort: "a-z" });
+    expect(top()).toEqual(["apple", "Item 9", "Item 10", "Zebra"]);
+    expect(of("bulletListItem").find((b) => words(b) === "Zebra").children.map(words)).toEqual(["stripes"]);
+    await run({ action: "move", ids, sort: "reverse" });
+    expect(top()).toEqual(["Zebra", "Item 10", "Item 9", "apple"]);
+    expect((await run({ action: "move", ids, sort: "z-a" })).data).toEqual({ unchanged: true });
+  });
+});
+
 describe("columns", () => {
   const texts = () => of("column").map((c: Any) => c.children.map(words).join("+"));
   beforeEach(() => load('<div data-type="columns"><div data-type="column"><p>left</p></div><div data-type="column"><p>right</p></div></div><p>below</p>'));

@@ -238,8 +238,17 @@ export function emptyLines(doc: Block[], within?: Set<string>): string[] {
 /** Blocks moved (or copied) to a place, in the order given. Without a place: put in this
  *  order where they are now, each in a place one of them had (a sort, a swap). */
 export function moveBlocks(doc: Block[], ids: string[], to: Where | null,
-                           opts: { section?: boolean; copy?: boolean } = {}): Edited {
-  const units = unitsOf(doc, ids, opts.section);
+                           opts: { section?: boolean; copy?: boolean; sort?: string } = {}): Edited {
+  let units = unitsOf(doc, ids, opts.section);
+  if (opts.sort && units.length) {
+    const words = new Map<Block[], string>(units.map((u) => [u, wordsOf(u[0]).trim()]));
+    units = [...units].sort((a, b) => order(doc, a[0].id) - order(doc, b[0].id));
+    if (opts.sort === "reverse") units.reverse();
+    else units.sort((a, b) => (opts.sort === "z-a" ? -1 : 1) * words.get(a)!.localeCompare(words.get(b)!, undefined, { numeric: true, sensitivity: "base" }));
+    if (units.length > 1 && units.some((u) => u.some((b) => locate(doc, b.id)?.list !== locate(doc, units[0][0].id)?.list))) {
+      throw new EditError("Those blocks are not in one list: sort one list at a time.");
+    }
+  }
   if (!units.length) throw new EditError("There is nothing to move.");
   if (opts.copy) {
     // Without a place, a copy goes right below what it copies.
@@ -285,6 +294,12 @@ export function moveBlocks(doc: Block[], ids: string[], to: Where | null,
   const gone = typeof dest !== "string" && !holds(without, dest.id);
   if (gone) throw new EditError("It can't be moved into itself.");
   return { doc: tidy(place(without, dest, units.flat())), landed: idsOf(units.flat()) };
+}
+
+/** A block's words; a box's, its first line's. */
+function wordsOf(b: Block): string {
+  const own = Array.isArray(b.content) ? b.content.map((c: Block) => c.text ?? (c.type === "link" ? (Array.isArray(c.content) ? c.content : []).map((x: Block) => x.text ?? "").join("") : c.props?.latex ?? "")).join("") : "";
+  return own || (b.children?.length ? wordsOf(b.children[0]) : String(b.props?.title ?? b.props?.caption ?? b.props?.latex ?? ""));
 }
 
 function order(doc: Block[], id: string): number {

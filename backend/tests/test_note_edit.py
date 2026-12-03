@@ -134,6 +134,30 @@ def test_titles_numbers_and_the_outlines_line_breaks():
     assert "a = 1\nb = 2" in op["html"] and "<p>x<br>y</p>" in op["html"]
 
 
+def test_sorting_is_the_apps():
+    assert short(run("note.move", ids=["000000b3", "000000b2"], sort="a-z")) == ["b3", "b2"]
+    for one in ("000000b1", "000000b3"):                    # the list's title, one of its items
+        op = run("note.move", ids=[one], sort="alphabetical")
+        assert short(op) == ["b2", "b3"] and op["sort"] == "a-z"
+    with pytest.raises(NoteOpError, match="to sort"):
+        run("note.move", ids=["000000a2"], sort="reverse")
+
+
+def test_a_title_named_without_its_number_is_the_title():
+    t = turn()
+    t.outline[0]["text"] = "2.1 Memory"
+    op = run("note.text", t, ids=["000000a1"], find="Memory", text_color="green")
+    assert "find" not in op["text"] and op["text"]["style"] == {"textColor": "green"}
+    assert run("note.text", t, ids=["000000a1"], find="Mem", bold=True)["text"]["find"] == "Mem"
+
+
+def test_a_section_rewritten_from_its_title():
+    op = run("note.replace", id="000000a3", html="<h3>Pages</h3><p>A page is 4 KB in size.</p><p>More.</p>")
+    assert op["section"] is True
+    with pytest.raises(NoteOpError, match="would stay"):
+        run("note.replace", id="000000a3", html="<h3>Other</h3><p>x</p>")
+
+
 def test_moving_says_where():
     assert run("note.move", ids=["000000a2"], inside="000000b1")["inside"].startswith("000000b1")
     assert run("note.move", ids=["000000a2"], before="start")["after"] == "start"
@@ -193,7 +217,7 @@ def test_a_rewrite_keeps_pictures_and_the_rest_of_a_section():
     with pytest.raises(NoteOpError, match="note.format"):
         run("note.replace", id="000000c4", html="<p>gone</p>")
     with pytest.raises(NoteOpError, match="would stay"):
-        run("note.replace", id="000000a1", html="<h2>Memory</h2><p>new</p>")
+        run("note.replace", id="000000a1", html="<h2>Storage</h2><p>new</p>")
     assert run("note.replace", id="000000a1", html="Storage")["html"] == "<h2>Storage</h2>"
     assert run("note.replace", id="000000a1", html="<h2>Memory</h2><p>new</p>", section=True)["section"]
 

@@ -40,7 +40,9 @@ export interface NoteOp {
   after?: string;                   // insert / move: a block id, "start" or "end"
   before?: string;
   inside?: string;
-  copy?: boolean;                   // move: leave the blocks where they are too
+  copy?: boolean;
+  /** move: put in this order ("a-z", "z-a", "reverse"), in the places they have. */
+  sort?: string;                   // move: leave the blocks where they are too
   html?: string;
   set?: Record<string, unknown>;    // format (lib/noteFormat.ts)
   text?: Record<string, unknown>;   // text (lib/noteText.ts)

@@ -152,10 +152,11 @@ async def run_case(case: dict, provider, registry, *, show: bool = False) -> Run
 def provider_named(name: str):
     from services.ai.providers import Provider, _env_providers
     env = _env_providers()
-    if name == "qwen":
-        p = next(x for x in env if "nebius" in (x.base_url or ""))
-        return Provider("openai_compatible", api_key=p.api_key, base_url=p.base_url,
-                        chat_model="Qwen/Qwen3.8-27B", label="lab", capabilities={"text"})
+    if name == "qwen":                      # the app's own model: CUSTOM_LLM_* in backend/.env
+        p = next((x for x in env if "ai-grid" in (x.base_url or "")), None)
+        if p is None:
+            raise SystemExit("CUSTOM_LLM_BASE_URL / _API_KEY / _MODEL are not set in backend/.env")
+        return p
     if name == "router":                    # the same model through OpenRouter
         p = next(x for x in env if "openrouter" in (x.base_url or ""))
         return Provider("openai_compatible", api_key=p.api_key, base_url=p.base_url,
@@ -166,7 +167,7 @@ def provider_named(name: str):
         p = next(x for x in env if x.provider == "gemini")
         return Provider("openai_compatible", api_key=p.api_key, label="lab", capabilities={"text"},
                         base_url="https://generativelanguage.googleapis.com/v1beta/openai", chat_model=name)
-    if name == "haiku":
+    if name == "haiku":                     # PAID, the user's credit: only when they ask for it
         return next(x for x in env if x.provider == "anthropic")
     if name == "nano":
         p = next(x for x in env if "nebius" in (x.base_url or ""))

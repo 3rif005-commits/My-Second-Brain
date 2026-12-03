@@ -318,6 +318,8 @@ export function formatBlocks(doc: Block[], ids: string[], set: FormatSet, sectio
   const s: FormatSet = { ...set };
   // A section made collapsible, or given a level: its heading's business alone.
   const whole = section && s.toggle === undefined && s.level === undefined && s.type !== "heading" && s.type !== "toggle";
+  // A numbered list counts by itself.
+  if (s.number && todo.length && todo.every((id) => find(doc, id)?.type === "numberedListItem")) delete s.number;
   if (s.number !== undefined) {
     const r = numberTitles(doc, todoOf(doc, ids, section), s.number);
     const rest = { ...s };

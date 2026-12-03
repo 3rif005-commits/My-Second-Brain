@@ -425,9 +425,11 @@ SCHEMAS: list[dict] = [
      "input_schema": {"type": "object", "properties": {"ids": _IDS, "within": _WITHIN, "section": _SECTION}, "required": ["ids"]}},
     {"name": "note.move",
      "description": "Move blocks, unchanged, to a place, in the order given. Without a place: they "
-                    "are put in the order given, in the places they have now (sort, swap, reverse). copy: true duplicates.",
+                    "are put in the order given, in the places they have now (swap); `sort` sorts or reverses them. copy: true duplicates.",
      "input_schema": {"type": "object", "properties": {
          "ids": _IDS, "section": _SECTION, "place": _PLACE, "of": _OF,
+         "sort": {"type": "string", "enum": ["a-z", "z-a", "reverse"], "description": "instead of a place: the blocks of a list put in "
+                                                                                    "that order by the app"},
          "copy": {"type": "boolean", "description": "true: a copy goes there (right below when no place is given)"}}, "required": ["ids"]}},
     {"name": "note.wrap",
      "description": "Put existing blocks, kept as they are, in a box around them, or take them out of one: a callout, a toggle, a toggle "
@@ -471,11 +473,12 @@ PICK THE TOOL BY WHAT CHANGES, and give it every block at once:
   callout kind or icon, language, caption, size): note.format. "Titles in blue": ids ["all h2"].
 - some words (replace, remove, bold, colour, highlight, link): note.text. Everywhere or in `ids`.
 - a table's cells, rows, columns, order, colours: note.table.
-- place or order: note.move (a list of ids without a place = that order).
+- place or order: note.move (sort for a list; a list of ids without a place = that order).
 - a box AROUND blocks (callout, toggle, columns), or out of one: note.wrap. "Turn this into a
   callout / a quote / a list / a toggle": note.format with its type.
 - new content: note.insert. A rewritten text: note.replace. Gone: note.delete.
-- the page's name: note.page. "Undo": note.undo.
+- the page's name: note.page. "Undo", "put back what you removed", "as it was before": note.undo, with the
+  `change` in <your_changes> when only that one; a block you deleted is no longer in the outline.
 Never rewrite (note.replace) what one of the others changes: it would lose formats, pictures, ids.
 Never read first what the outline already shows: act. note.read is for text the outline cuts and
 for the styles of words; live blocks' code too. In what it returns <div data-keep="ab12cd34">…</div>
@@ -752,6 +755,12 @@ def execute(tool: str, args: dict, turn: NoteTurn, worksheet: Any = None) -> tup
         find_ = args.get("find")
         find_ = None if find_ in (None, "") else str(find_)
         ids = blocks(turn, args, need=False)
+        if find_ and len(ids) == 1 and args.get("replace") is None and args.get("nth") in (None, "", 0):
+            # "The Sampling title" of "2.1 Sampling": the title, number included.
+            b = turn.outline[turn.index(ids[0])]
+            if b.get("type") == "heading" and re.fullmatch(r"\s*(?:[^\W\d]+\s+)?\d+(?:\.\d+)*[.):]?\s*[·:–—-]?\s*" + re.escape(find_.strip())
+                                                           + r"\s*", str(b.get("text") or ""), re.I):
+                find_ = None
         if not ids and (args.get("ids") or args.get("within")):
             raise NoteOpError("No block of the note is meant by `ids`.")
         st, said = _style(args)
@@ -824,6 +833,16 @@ def execute(tool: str, args: dict, turn: NoteTurn, worksheet: Any = None) -> tup
     if tool == "note.move":
         ids = blocks(turn, args)
         copy = bool(_bool(args.get("copy")))
+        sort = str(args.get("sort") or "").strip().lower().replace("_", "-").replace(" ", "")
+        sort = {"az": "a-z", "asc": "a-z", "ascending": "a-z", "alphabetical": "a-z", "alphabetically": "a-z", "za": "z-a",
+                "desc": "z-a", "descending": "z-a", "reversed": "reverse"}.get(sort, sort)
+        if sort and not copy:
+            if sort not in ("a-z", "z-a", "reverse"):
+                raise NoteOpError("sort is a-z, z-a or reverse.")
+            if len(ids) == 1:                       # a list's title, the box a list is in, one of its items
+                ids = _list_at(turn, ids[0])
+            return f"{'reverse' if sort == 'reverse' else 'sort'} {_these(turn, ids)}" + (" from Z to A" if sort == "z-a" else ""), \
+                {"action": "move", "ids": ids, "sort": sort, **({"section": True} if _section(turn, args, ids, "move") else {})}
         where = _where(turn, args, need=False)
         section = _section(turn, args, ids, "copy" if copy else "move")
         if not where and not copy and len(ids) < 2:
@@ -912,6 +931,11 @@ def execute(tool: str, args: dict, turn: NoteTurn, worksheet: Any = None) -> tup
         through = turn.resolve(args.get("through")) if args.get("through") not in (None, "") else None
         raw = _lines(str(args.get("html") or ""))
         section = bool(_bool(args.get("section"))) and not through
+        if not section and not through and args.get("section") in (None, "") and flat_section(turn, bid):
+            # Its title again and more under it: the section is what is rewritten.
+            m = re.match(r"\s*<h[1-6]\b[^>]*>(.*?)</h[1-6]>\s*<", raw, re.S | re.I)
+            if m and _words(re.sub(r"<[^>]+>", "", m.group(1))) == _words(turn.outline[turn.index(bid)].get("text")):
+                section = True
         ids = turn.run(bid, through)[0] if through else [bid]
         raw = _items(turn, raw, {"after": bid})
         html, recs = nt._html_op(turn, worksheet, raw if through or section else nt._same_type(turn, bid, raw), at=bid)
@@ -973,9 +997,7 @@ _WHAT = (("data-sb-blocks", "a block"), ("data-type=\"callout\"", "a callout"), 
 
 def _lines(html: str) -> str:
     """The outline's ⏎, copied into html: a line break."""
-    if "⏎" not in html:
-        return html
-    html = re.sub(r"<pre\b.*?</pre>", lambda m: re.sub(r" ?⏎ ?", "\n", m.group()), html, flags=re.S | re.I)
+    html = re.sub(r"<pre\b.*?</pre>", lambda m: re.sub(r"[ \t]*\n", "\n", re.sub(r" *⏎ ?", "\n", m.group())), html, flags=re.S | re.I)
     return re.sub(r"\s*⏎\s*", "<br>", html)
 
 
@@ -996,6 +1018,31 @@ def _items(turn: NoteTurn, html: str, where: dict) -> str:
     if kind == "checkListItem" and "checkbox" not in html:
         html = re.sub(r"<li\b([^>]*)>", r'<li\1><input type="checkbox">', html)
     return f"<ol>{html}</ol>" if kind == "numberedListItem" else f"<ul>{html}</ul>"
+
+
+def _list_at(turn: NoteTurn, bid: str) -> list[str]:
+    """The list a title, a box or one of its items stands for."""
+    i = turn.index(bid)
+    lists = ("bulletListItem", "numberedListItem", "checkListItem", "toggleListItem")
+    if turn.outline[i].get("type") in lists and not turn.under(i):
+        d, kind = turn.depth(i), turn.outline[i].get("type")
+        def run(step: int) -> list[int]:
+            out, k = [], i + step
+            while 0 <= k < len(turn.outline) and turn.depth(k) >= d:
+                if turn.depth(k) == d:
+                    if turn.outline[k].get("type") != kind:
+                        break
+                    out.append(k)
+                k += step
+            return out
+        at = sorted(run(-1) + [i] + run(1))
+    else:
+        span = _span(turn, bid)[1:] or list(range(i + 1, i + 1 + turn.under(i)))
+        at = [k for k in span if turn.outline[k].get("type") in lists]
+        at = [k for k in at if turn.depth(k) == turn.depth(at[0])]
+    if len(at) < 2:
+        raise NoteOpError("Give the ids of the blocks to sort.")
+    return [str(turn.outline[k]["id"]) for k in at]
 
 
 def _what_html(html: str) -> str:

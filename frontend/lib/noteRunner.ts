@@ -102,7 +102,7 @@ export class NoteRunner {
         return replaceBlocks(this.ed.document, run, blocks);
       }
       case "delete": return deleteBlocks(doc, need(), op.section);
-      case "move": return moveBlocks(doc, need(), this.where(op), { section: op.section, copy: op.copy });
+      case "move": return moveBlocks(doc, need(), this.where(op), { section: op.section, copy: op.copy, sort: op.sort });
       case "format": return formatBlocks(doc, need(), (op.set ?? {}) as FormatSet, op.section);
       case "text": return editText(doc, { ...(op.text as TextEdit), ...(ids.length ? { ids } : {}) });
       case "table": return editTable(doc, need()[0], (op.table ?? {}) as TableEdit);
