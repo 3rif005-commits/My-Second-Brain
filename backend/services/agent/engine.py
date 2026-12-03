@@ -378,9 +378,9 @@ def units_job_reply(result: dict, *, can_solve: bool) -> str:
     if result.get("guide"):
         # A study guide's chapter map (Phase 3): nothing is written yet.
         return (f"The study guide's chapter plan is now in the note ({f.get('chapters', 0)} "
-                "chapters, each with what it covers and its pages). Nothing is written yet. If the "
-                "student asked you to write it, call guide.write now (\"next\", or \"all\" if they "
-                "asked for the whole guide). Otherwise say in one or two sentences what the chapters "
+                "chapters, each with what it covers and its pages). The job is FINISHED: nothing runs in "
+                "the background, and nothing is written yet. If the student asked for writing, call "
+                "guide.write now (a chapter's number or title; \"all\" for the whole guide). Otherwise say in one or two sentences what the chapters "
                 "are and that you write chapter 1 when they say so. Never write a chapter by hand, "
                 "and never send them to a button.")
     x = result.get("extended")
@@ -1364,6 +1364,8 @@ async def _stream_loop(
                   "worksheet.restore", "worksheet.check"}
     #: Jobs whose instructions were asked for and refused once (_job_not_by_hand).
     jobs_told: set[str] = set()
+    #: The guide was planned in this turn; told once to write its chapters with guide.write.
+    planned_now = False
     for round_index in range(MAX_TOOL_ROUNDS + 1):
         over = time.monotonic() - started > TURN_SECONDS
         last = limit_hit or over or round_index >= MAX_TOOL_ROUNDS
@@ -1676,6 +1678,7 @@ async def _stream_loop(
                         if note_turn.guide is None:
                             tool_schemas += [note_tools.GUIDE_TOOL, note_tools.RESTORE_TOOL]
                         note_turn.guide = note_tools.GuideTurn(workspace_note, rows)
+                        planned_now = True
                     may_change = True
                     _answer(slot, units_job_reply(result, can_solve=worksheet_turn is not None))
                 else:
@@ -1684,6 +1687,18 @@ async def _stream_loop(
                                   "ready to insert into the note.")
                 record.did(slot["id"], tool, f"ran {result.get('title') or name}: {summarize_result(result)}")
                 yield _ev({"type": "result", **result})
+                continue
+
+            if planned_now and tool == "note.insert" and len(re.findall(r"<h[1-3]\b", str(args.get("html")))) >= 2:
+                # Live 2026-12-03: asked for a guide and one chapter, it planned the guide,
+                # then wrote that chapter by hand above it.
+                planned_now = False
+                seen_calls.pop(call_key, None)
+                _answer(slot, "Not added: the chapters of the plan you just made are written by the guide's "
+                              "own writer. Call guide.write with the chapter asked for. The plan:\n"
+                              + note_tools.render_guide(note_turn.guide, note_turn))
+                yield _ev({"type": "tool_denied", "id": slot["id"], "tool": tool,
+                           "reason": "the guide's writer writes its chapters"})
                 continue
 
             if workspace_note and note_turn is not None and tool == "brain.create_note" \
