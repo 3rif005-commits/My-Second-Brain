@@ -177,6 +177,10 @@ class Settings(BaseSettings):
     # request on every single call, a wasted round trip, and an error row in
     # the run log. Disabling it is how you stop paying for that.
     ai_disabled_providers: str = ""
+    # With the custom provider first (CUSTOM_LLM_FIRST), the server's own Claude key does
+    # not step in when it fails to answer: the credit is kept (user, 2026-12-03). A key a
+    # user saved in Settings still does.
+    claude_fallback: bool = False
 
     # Inline editor AI uses forced tool-calling (xl-ai applyDocumentOperations).
     # Free models don't support tool_choice: required — use a model that does.

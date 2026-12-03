@@ -61,4 +61,12 @@ def usable_providers(user_id: str | None = None) -> list[Provider]:
     could not reach its model server, and the block AI had no second choice).
     The local model is left out: it is the laptop's, unreachable from a server."""
     return [p for p in candidates("chat", user_id or "")
-            if p.provider in AGENT_DIALECTS and p.provider != "local" and p.api_key]
+            if p.provider in AGENT_DIALECTS and p.provider != "local" and p.api_key and not _kept_credit(p)]
+
+
+def _kept_credit(p: Provider) -> bool:
+    """The server's own Claude key, while another model serves everyone: not spent as a stand-in."""
+    from core.config import settings
+    from services.ai.providers import custom_first
+    return (p.provider == "anthropic" and custom_first() and not settings.claude_fallback
+            and p.api_key == settings.anthropic_api_key)
