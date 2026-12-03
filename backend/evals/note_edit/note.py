@@ -178,7 +178,10 @@ class Node:
         skip = {"url"}
         props = {k: v for k, v in self.props.items() if k not in skip and v not in ("default", "left", None, "", False)}
         content = self.raw.get("content")
-        return json.dumps([self.type, self.text, props, self.runs,
+        # A callout's words are in its blocks.
+        words = self.text or (" ".join(inline_text(c.get("content")) for c in self.raw.get("children") or [])
+                              if self.type == "callout" else "")
+        return json.dumps([self.type, words, props, self.runs,
                            content if isinstance(content, dict) else None,
                            self.parent.text[:40] if self.parent else ""], sort_keys=True, default=str)
 

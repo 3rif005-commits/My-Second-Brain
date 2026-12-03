@@ -3,7 +3,7 @@
 import {
   type Block, type Edited, EditError, editBlock, editList, locate, must, newId, removeIds, sectionRun, tidy, walk, wrapBlocks,
 } from "./noteTree";
-import { fromUnits, toUnits } from "./noteText";
+import { editText, fromUnits, toUnits } from "./noteText";
 
 export interface FormatSet {
   type?: "paragraph" | "heading" | "bullet" | "numbered" | "todo" | "toggle" | "quote" | "code" | "callout" | "math";
@@ -23,6 +23,7 @@ export interface FormatSet {
   view?: string;                 // a live block's: preview, code, split
   wrap?: boolean;                // long lines of code
   start?: number;                // a numbered list's first number
+  bold?: boolean; italic?: boolean; underline?: boolean; strike?: boolean;   // all its words
 }
 
 /** The page's text column, for sizes in percent. */
@@ -154,6 +155,9 @@ function change(doc: Block[], id: string, set: FormatSet): { doc: Block[]; ids: 
     const words = textOf(b).trim();
     if (!TEXT.has(b.type) && b.type !== "codeBlock") throw new EditError(`${name(b)} can't become a formula`);
     const latex = (MATH_ONLY.exec(words)?.[1] ?? words).trim();
+    if (b.type !== "codeBlock" && !/[=\\^_{}+/*<>]|\d\s*-/.test(latex) && (latex.match(/[A-Za-z\u00C0-\u024F]{3,}/g) ?? []).length >= 3) {
+      throw new EditError("those are words, not a formula (a formula BOX is a callout: type callout, callout FORMULA)");
+    }
     return put([{ id: b.id, type: "math", props: { latex }, children: [] }, ...(b.children ?? [])]);
   }
   if (b.type === "codeBlock") {
@@ -271,9 +275,16 @@ export function formatBlocks(doc: Block[], ids: string[], set: FormatSet, sectio
   const s: FormatSet = { ...set };
   // A section made collapsible, or given a level: its heading's business alone.
   const whole = section && s.toggle === undefined && s.level === undefined && s.type !== "heading" && s.type !== "toggle";
+  // A section put in a box: one box around it.
+  if (whole && s.type === "callout") {
+    const w = wrapBlocks(doc, ids, "callout", { callout: s.callout, icon: s.icon }, true);
+    return { doc: w.doc, landed: w.landed };
+  }
   for (const id of ids) {
     const p = must(doc, id);
-    for (const b of whole ? sectionRun(p.list, p.at) : [p.list[p.at]]) if (!todo.includes(b.id)) todo.push(b.id);
+    // A section made a list (or quotes…): what is under its title, not the title.
+    const run = whole ? sectionRun(p.list, p.at) : [p.list[p.at]];
+    for (const b of whole && s.type && run.length > 1 ? run.slice(1) : run) if (!todo.includes(b.id)) todo.push(b.id);
   }
   if (s.callout && !s.type && !todo.some((id) => find(doc, id)?.type === "callout")) s.type = "callout";
   if (s.level !== undefined && !s.type && todo.some((id) => find(doc, id)?.type !== "heading")) s.type = "heading";
@@ -339,6 +350,10 @@ export function formatBlocks(doc: Block[], ids: string[], set: FormatSet, sectio
         : b.type === "button" || b.type === "checkpoint" ? { ...b, props: { ...b.props, label: s.title } }
         : MEDIA.has(b.type) ? { ...b, props: { ...b.props, name: s.title } } : "only a live block, a button or a file has a title; a heading's words change with note.text or note.replace"));
       if (s.width !== undefined) set1((b) => sized(b, s.width!));
+      const look = Object.fromEntries((["bold", "italic", "underline", "strike"] as const).filter((k) => s[k] !== undefined).map((k) => [k, s[k]]));
+      if (Object.keys(look).length) {
+        try { out.doc = editText(out.doc, { ids: [one], style: look }).doc; } catch { why.push("there are no words in it to style"); }
+      }
     }
     if (why.length) out.skipped.push(`${id.slice(0, 8)}: ${[...new Set(why)].join("; ")}`);
     if (out.doc !== before) out.landed.push(...mine.filter((x) => locate(out.doc, x)));

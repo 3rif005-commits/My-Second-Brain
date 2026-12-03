@@ -101,6 +101,33 @@ def test_a_title_with_a_section_under_it_is_asked_about():
     assert "section" not in run("note.move", ids=["000000a3"], section="false", after="end")
 
 
+def test_a_list_is_not_made_of_its_title():
+    with pytest.raises(NoteOpError, match="is a title"):
+        run("note.format", ids=["000000a1"], type="numbered")
+    assert run("note.format", ids=["000000a1"], type="numbered", section=True)["section"]
+    assert short(run("note.format", ids=["000000a1"], type="numbered", section=False)) == ["a1"]
+
+
+def test_odd_spellings_of_arguments():
+    assert run("note.wrap", ids=["000000a2"], **{"in": '["callout"]'})["wrap"] == {"kind": "callout"}
+    assert run("note.wrap", ids=["000000a2"], **{"in": "warning"})["wrap"] == {"kind": "callout", "callout": "WARNING"}
+    assert run("note.insert", html="<p>x</p>", place="before", of='["000000a2"]')["before"].startswith("000000a2")
+    op = run("note.format", ids=["000000a2"], italic=True, bold="false")
+    assert op["set"] == {"bold": False, "italic": True}
+
+
+def test_slips_the_tools_absorb():
+    assert run("note.text", find="memory", replace_with="**RAM**: fast")["text"]["replace"] == "<strong>RAM</strong>: fast"
+    assert run("note.text", find="x", replace_with="2**3 and a ** b")["text"]["replace"] == "2**3 and a ** b"
+    with pytest.raises(NoteOpError, match="checked: true"):
+        run("note.text", ids=["000000c5"], replace_with='<input type="checkbox" checked> do it')
+    t = turn()
+    t.outline += [B(0xe1, 0, "quote", "Q"), B(0xe2, 0, "columnList"), B(0xe3, 1, "column")]
+    assert run("note.wrap", t, ids=["000000e1"], callout="TIP", **{"in": "callout"})["set"] == {"type": "callout", "callout": "TIP"}
+    with pytest.raises(NoteOpError, match="columns side by side"):
+        run("note.table", t, id="000000e2", add_columns=[{"header": "x"}])
+
+
 def test_moving_says_where():
     assert run("note.move", ids=["000000a2"], inside="000000b1")["inside"].startswith("000000b1")
     assert run("note.move", ids=["000000a2"], before="start")["after"] == "start"

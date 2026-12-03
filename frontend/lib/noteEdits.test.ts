@@ -33,6 +33,65 @@ const tree = (): string[] => {
 const rows = () => of("table")[0].content.rows.map((r: Any) => r.cells.map((c: Any) => words(c)));
 const styles = (b: Any, w: string) => b.content.find((c: Any) => c.text === w)?.styles;
 
+describe("a live block", () => {
+  const live = (props: object) => `<div data-sb-blocks='${JSON.stringify([{ type: "interactive", props }])}'></div>`;
+  it("given new code keeps its title, size and view", async () => {
+    await load(live({ title: "States", html: "flowchart LR\n A", height: 300, view: "split" }));
+    const b = of("interactive")[0];
+    await run({ action: "replace", ids: [b.id], html: live({ title: "Diagram", html: "flowchart LR\n B", view: "preview" }) });
+    expect(of("interactive")[0]).toMatchObject({ id: b.id, props: { title: "States", html: "flowchart LR\n B", height: 300, view: "split" } });
+    await run({ action: "replace", ids: [b.id], html: live({ title: "New name", html: "flowchart LR\n C" }) });
+    expect(of("interactive")[0].props.title).toBe("New name");
+  });
+});
+
+describe("a section and its title", () => {
+  beforeEach(() => load("<h2>Terms</h2><p>Gain: out</p><p>Alias: false</p><h2>Next</h2>"));
+  it("made a list: what is under the title", async () => {
+    await format([id("Terms")], { type: "numbered" }, true);
+    expect(tree()).toEqual(["h2 Terms", "1. Gain: out", "1. Alias: false", "h2 Next"]);
+  });
+  it("made a callout: one box around it", async () => {
+    await format([id("Terms")], { type: "callout", callout: "EXAM" }, true);
+    expect(tree()).toEqual(["callout", "  h2 Terms", "  p Gain: out", "  p Alias: false", "h2 Next"]);
+  });
+  it("bold and italic are looks too", async () => {
+    await format([id("Terms")], { level: 4, text_color: "gray", italic: true });
+    expect(doc()[0]).toMatchObject({ props: { level: 4, textColor: "gray" }, content: [{ text: "Terms", styles: { italic: true } }] });
+  });
+  it("words are not made a formula by mistake", async () => {
+    await load("<p>Choose the gain below one.</p><p>x^2 + y</p>");
+    await expect(format([id("Choose")], { type: "math" })).rejects.toThrow(/callout FORMULA/);
+    await format([id("x^2")], { type: "math" });
+    expect(of("math")).toHaveLength(1);
+  });
+});
+
+describe("columns", () => {
+  const texts = () => of("column").map((c: Any) => c.children.map(words).join("+"));
+  beforeEach(() => load('<div data-type="columns"><div data-type="column"><p>left</p></div><div data-type="column"><p>right</p></div></div><p>below</p>'));
+  it("gain a column: inside them, or beside one", async () => {
+    await run({ action: "insert", inside: of("columnList")[0].id, html: '<div data-type="column"><p>third</p></div>' });
+    expect(texts()).toEqual(["left", "right", "third"]);
+    await run({ action: "insert", before: of("column")[0].id, html: "<p>zero</p><p>more</p>" });
+    expect(texts()).toEqual(["zero+more", "left", "right", "third"]);
+    await run({ action: "insert", inside: of("column")[1].id, html: "<p>under left</p>" });
+    expect(texts()).toEqual(["zero+more", "left+under left", "right", "third"]);
+  });
+  it("are swapped by moving one before the other", async () => {
+    await run({ action: "move", ids: [of("column")[1].id], before: of("column")[0].id });
+    expect(texts()).toEqual(["right", "left"]);
+  });
+  it("take in a block from outside, as a column", async () => {
+    await run({ action: "move", ids: [id("below")], inside: of("columnList")[0].id });
+    expect(texts()).toEqual(["left", "right", "below"]);
+  });
+  it("are opened whichever of their parts is named", async () => {
+    await run({ action: "unwrap", ids: of("column").map((c: Any) => c.id) });
+    expect(tree()).toEqual(["p left", "p right", "p below"]);
+  });
+});
+
 describe("words", () => {
   beforeEach(() => load(`<p>The <strong>Kernel</strong> runs. A kernel panic, two kernels.</p>
     <p>See <a href="https://x.test">the kernel page</a> and <span data-inline-content-type="inlineMath" data-latex="\\frac{a}{b}"></span>.</p>
@@ -55,6 +114,14 @@ Kernel = 2</code></pre>`));
     await expect(text({ find: "kern", replace: "x" })).rejects.toThrow(/inside longer words 6 times|inside longer words \d+ times/);
     await text({ find: "kern", replace: "KERN", wholeWord: false, matchCase: true });
     expect(words(doc()[0])).toContain("two KERNels");
+  });
+
+  it("are found as the outline shows them: a line break, a formula's dollars", async () => {
+    await load('<pre><code class="language-python">a = 1\nb = 2</code></pre><div data-type="math">f = \\frac{1}{RC}</div>');
+    await text({ find: "a = 1 ⏎ b = 2", replace: "a = 1 ⏎ b = 2 ⏎ c = 3" });
+    expect(words(of("codeBlock")[0])).toBe("a = 1\nb = 2\nc = 3");
+    await text({ find: "$$f = \\frac{1}{RC}$$", replace: "$$f = \\frac{1}{LC}$$" });
+    expect(of("math")[0].props.latex).toBe("f = \\frac{1}{LC}");
   });
 
   it("one block given a whole new text keeps its kind and its look", async () => {
@@ -119,6 +186,12 @@ describe("a table", () => {
     expect(rows()[1]).toEqual(["10", "u1", "Paging"]);
     await table({ delete_rows: ["1", "last"] });
     expect(rows()).toEqual([["Speed", "Use", "Name"], ["5", "u2", "Seg"]]);
+  });
+  it("gains a row, loses a column and is sorted in one go", async () => {
+    await table({ add_rows: [["Seg", "9.5"]], delete_columns: ["Cost"], sort_by: "Speed", descending: true });
+    expect(rows()).toEqual([["Name", "Speed"], ["Paging", "10"], ["Seg", "9.5"], ["Swap", "9"]]);
+    await table({ add_rows: [["7"]], delete_columns: ["Name"] });               // the cells of the columns that stay
+    expect(rows()).toEqual([["Speed"], ["10"], ["9.5"], ["9"], ["7"]]);
   });
   it("is sorted as numbers when they are, the header staying", async () => {
     await table({ sort_by: "Speed" });

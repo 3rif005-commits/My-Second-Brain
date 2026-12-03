@@ -119,7 +119,8 @@ export function searchFor(e: TextEdit): RegExp {
     try { return new RegExp(e.find!, flags); }
     catch { throw new EditError(`“${e.find}” is not a valid pattern.`); }
   }
-  let src = esc(e.find!.trim() || e.find!).replace(/\s+/g, "\\s+").replace(/['’]/g, "['’]").replace(/["“”]/g, "[\"“”]");
+  // The outline shows a line break as ⏎.
+  let src = esc(e.find!.replace(/\s*⏎\s*/g, "\n").trim() || e.find!).replace(/\s+/g, "\\s+").replace(/['’]/g, "['’]").replace(/["“”]/g, "[\"“”]");
   if (e.wholeWord !== false) {
     if (/^[\p{L}\p{N}]/u.test(e.find!.trim())) src = `(?<![\\p{L}\\p{N}])${src}`;
     if (/[\p{L}\p{N}]$/u.test(e.find!.trim())) src = `${src}(?![\\p{L}\\p{N}])`;
@@ -240,6 +241,7 @@ function rewriteText(doc: Block[], e: TextEdit): Edited {
 }
 
 export function editText(doc: Block[], e: TextEdit): Edited {
+  if (e.replace?.includes("⏎")) e = { ...e, replace: e.replace.replace(/ ?⏎ ?/g, "\n") };
   if (e.find === undefined && e.replace !== undefined) return rewriteText(doc, e);
   if (e.find !== undefined && !e.find) throw new EditError("`find` is empty.");
   if (!e.style && e.replace === undefined) throw new EditError("Say what to put instead (`replace_with`) or how to show it (bold, color…).");
@@ -316,9 +318,11 @@ function editOwn(b: Block, e: TextEdit, re: RegExp | null, n: Counter): Block {
   if (props) {
     if (!re || e.replace === undefined) return b;
     let out = b;
+    // A formula block's words, given with the $ around them.
+    const bare = b.type === "math" && /^\s*\$|\$\s*$/.test(e.find ?? "") ? { ...e, find: noDollars(e.find!), replace: noDollars(e.replace) } : null;
     for (const k of props) {
       const v = String(out.props?.[k] ?? "");
-      const s = replaceIn(v, e, re, n, b.type === "math" || k === "html");
+      const s = bare ? replaceIn(v, bare, searchFor(bare), n, true) : replaceIn(v, e, re, n, b.type === "math" || k === "html");
       if (s !== v) out = { ...out, props: { ...out.props, [k]: s, ...(k === "html" ? { snapshot: "" } : {}) } };
     }
     return out;
@@ -342,13 +346,15 @@ function editOwn(b: Block, e: TextEdit, re: RegExp | null, n: Counter): Block {
   return { ...b, props: own, content: fromUnits(neat(got, e)) };
 }
 
+const noDollars = (s: string): string => s.replace(/^\s*\$+|\$+\s*$/g, "").trim();
+
 /** In code or a formula: the words as they are (its case kept), \frac is not "frac". */
 function replaceIn(v: string, e: TextEdit, re: RegExp, n: Counter, exact: boolean): string {
   return v.replace(re, (...m) => {
     const found = m[0] as string;
     const at = m[m.findIndex((x) => typeof x === "number")] as number;
     if (!found || (exact && v[at - 1] === "\\")) return found;
-    if (exact && !e.regex && found !== (e.find!.trim() || e.find!) && !/\s/.test(found)) return found;
+    if (exact && !e.regex && !/\s/.test(found) && found !== (e.find!.trim() || e.find!)) return found;
     n.seen++;
     if (e.nth !== undefined && e.nth !== n.seen) return found;
     n.done++;

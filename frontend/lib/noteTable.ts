@@ -154,6 +154,21 @@ export function editTable(doc: Block[], id: string, e: TableEdit): Edited {
     list = next;
     if (headRows.length !== head) head = Math.min(head, list.length);
   }
+  const fresh: Row[] = (e.add_rows ?? []).map((cells, i) => {
+    // As many cells as columns stay: the cells of those.
+    if (dropCols.size && cells.length === width - dropCols.size) {
+      const given = [...cells];
+      cells = Array.from({ length: width }, (_, c) => (dropCols.has(c) ? "" : given.shift() ?? ""));
+    }
+    if (cells.length > width) throw new EditError(`That row has ${cells.length} cells; the table has ${width} columns (${colLabels.join(", ")}).`);
+    const model = afterRow !== null && afterRow >= head ? list.find((r) => r.key === afterRow) : [...list].reverse().find((r) => r.key >= head);
+    return { key: 1e6 + i, cells: Array.from({ length: width }, (_, c) => like(model?.cells[c], cells[c] ?? "")) };
+  });
+  if (fresh.length) {
+    const at = afterRow === null ? list.length : afterRow < 0 ? 0 : list.findIndex((r) => r.key === afterRow) + 1;
+    list = [...list.slice(0, at), ...fresh, ...list.slice(at)];
+  }
+  // Last: new rows are sorted with the others.
   if (sortBy !== null) {
     const top = head || (rowsLookHeaded(list) ? 1 : 0);
     const body = list.slice(top);
@@ -162,15 +177,6 @@ export function editTable(doc: Block[], id: string, e: TableEdit): Edited {
     body.sort((a, b) => (numeric ? num(val(a)) - num(val(b)) : val(a).localeCompare(val(b), undefined, { numeric: true, sensitivity: "base" })));
     if (e.descending) body.reverse();
     list = [...list.slice(0, top), ...body];
-  }
-  const fresh: Row[] = (e.add_rows ?? []).map((cells, i) => {
-    if (cells.length > width) throw new EditError(`That row has ${cells.length} cells; the table has ${width} columns (${colLabels.join(", ")}).`);
-    const model = afterRow !== null && afterRow >= head ? list.find((r) => r.key === afterRow) : [...list].reverse().find((r) => r.key >= head);
-    return { key: 1e6 + i, cells: Array.from({ length: width }, (_, c) => like(model?.cells[c], cells[c] ?? "")) };
-  });
-  if (fresh.length) {
-    const at = afterRow === null ? list.length : afterRow < 0 ? 0 : list.findIndex((r) => r.key === afterRow) + 1;
-    list = [...list.slice(0, at), ...fresh, ...list.slice(at)];
   }
   if (dropRows.size) {
     head -= [...dropRows].filter((k) => k < (content.headerRows ?? 0)).length;

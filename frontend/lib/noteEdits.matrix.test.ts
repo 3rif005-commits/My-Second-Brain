@@ -126,6 +126,7 @@ describe("every edit on every kind of block", () => {
         const what = `${b.type} “${(Array.isArray(b.content) ? b.content[0]?.text : "") ?? ""}”`;
         try {
           const r = await lab.runner.apply(op);
+          if (r.data?.unchanged) { if (json(doc()) !== before) bad.push(`${what}: said unchanged, but it is not`); continue; }
           done++;
           const after = json(doc());
           if (after === before) bad.push(`${what}: ok, but nothing changed`);
@@ -133,6 +134,8 @@ describe("every edit on every kind of block", () => {
           // Nothing else is lost: every block but the ones meant is still in the note, as it was.
           const meant = new Set<string>(op.ids ?? []);
           if (op.section) { const p = locate(doc0, b.id)!; for (const x of p.list.slice(p.at)) meant.add(x.id); }
+          // All that a box holds taken out of it: the box opens.
+          if (op.action === "unwrap") for (const x of locate(doc0, b.id)!.parents) meant.add(x.id);
           const gone: string[] = [];
           walk(doc0, (x, parents) => {
             if (meant.has(x.id) || parents.some((y) => meant.has(y.id)) || ["column", "columnList"].includes(x.type)) return;

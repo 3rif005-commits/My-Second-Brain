@@ -1,6 +1,8 @@
 """Harder requests: a long guide, several edits in one message, typos, follow-ups."""
 from __future__ import annotations
 
+import re
+
 from evals.note_edit.cases import case, color_of, need
 from evals.note_edit.lab import Run
 from evals.note_edit.note import rest
@@ -68,7 +70,7 @@ def _(r: Run):
 def _(r: Run):
     out = []
     for n in r.after.nodes:
-        if n.type in ("paragraph", "quote") and " filter" in n.text and "then the" not in n.text:
+        if n.type in ("paragraph", "quote") and re.search(r"\bfilter\b", n.text):
             s = n.styles_of("filter")
             if not (s and s.get("backgroundColor") == "yellow"):
                 out.append(f"not highlighted in “{n.text[:40]}”")
@@ -247,7 +249,7 @@ def _(r: Run):
 @case("f-also", "make the first quote red", "now the overview box too, yellow background", **G)
 def _(r: Run):
     c = r.after.nodes[0]
-    ok = "yellow" in color_of(c, "backgroundColor") or any("yellow" in color_of(k, "backgroundColor") for k in r.after.kids(c))
+    ok = c.props.get("calloutType") == "IMPORTANT" or any("yellow" in color_of(k, "backgroundColor") for k in r.after.kids(c))
     return need(("red" in color_of(r.after.of("quote")[0], "textColor"), "quote"), (ok, "box not yellow")) + rest(r.before, r.after, "compromise", "This guide", gone=None)
 
 
@@ -268,7 +270,7 @@ def _(r: Run):
         + rest(r.before, r.after, "Sensors", "Signals", "Filters", "Glossary", gone=4, new=4)
 
 
-@case("f-it", "add a paragraph after the quote saying: Choose Q below 1.", "make it bold", "move it above the quote", "turn it into a formula box", **G)
+@case("f-it", "add a paragraph after the quote saying: Choose Q below 1.", "make it bold", "move it above the quote", "turn it into a formula callout box", **G)
 def _(r: Run):
     n = r.after.get("Choose Q below 1")
     box = n and (n if n.type == "callout" else n.parent)

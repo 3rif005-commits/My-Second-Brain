@@ -170,6 +170,12 @@ const NO_CHILDREN = new Set(["table", "image", "video", "audio", "file", "intera
   "math", "checkpoint", "divider", "codeBlock", "pageBreak", "unknownBlock"]);
 
 /** The doc with `blocks` put there. */
+/** Blocks as a column of their own (the columns of columns, as they are). */
+function asColumns(blocks: Block[]): Block[] {
+  if (blocks.every((b) => b.type === "columnList")) return blocks.flatMap((b) => b.children ?? []);
+  return [{ id: newId(), type: "column", props: { width: 1 }, children: blocks.flatMap((b) => (b.type === "columnList" ? (b.children ?? []).flatMap((c: Block) => c.children ?? []) : [b])) }];
+}
+
 export function place(doc: Block[], where: Where, blocks: Block[]): Block[] {
   if (!blocks.length) return doc;
   if (where === "start") return [...blocks, ...doc];
@@ -181,7 +187,8 @@ export function place(doc: Block[], where: Where, blocks: Block[]): Block[] {
   const p = must(doc, where.id);
   const here = p.list[p.at];
   if (where.side === "inside") {
-    if (here.type === "columnList") return place(doc, { id: here.children[here.children.length - 1].id, side: "inside" }, blocks);
+    // In the columns, not in one of them: one column more.
+    if (here.type === "columnList") return editBlock(doc, here.id, (b) => ({ ...b, children: [...(b.children ?? []), ...asColumns(blocks)] }));
     if (NO_CHILDREN.has(here.type)) throw new EditError(`Nothing can go inside a ${here.type}: put it before or after.`);
     // A plain heading's section is what follows it: its end.
     if (here.type === "heading" && !here.props?.isToggleable && !(here.children ?? []).length) {
@@ -194,8 +201,8 @@ export function place(doc: Block[], where: Where, blocks: Block[]): Block[] {
       return { ...b, children: [...(kids.length === 1 && isEmptyLine(kids[0]) ? [] : kids), ...blocks] };
     });
   }
-  if (here.type === "column") throw new EditError("Use a block inside that column, or the columns themselves.");
   const off = where.side === "after" ? 1 : 0;
+  if (here.type === "column") blocks = asColumns(blocks);
   return editList(doc, where.id, (list, at) => [...list.slice(0, at + off), ...blocks, ...list.slice(at + off)]);
 }
 
@@ -296,6 +303,13 @@ function carry(old: Block, fresh: Block): Block {
   const props = { ...fresh.props };
   for (const k of KEEP_PROPS) {
     if (old.props?.[k] !== undefined && (props[k] === undefined || props[k] === DEFAULTS[k])) props[k] = old.props[k];
+  }
+  if (old.type === "interactive") {
+    // New code in a live block: its title (when no new one is given), size and view stay.
+    const named = props.title && !["Diagram", "Interactive"].includes(String(props.title));
+    const { title, height, width, view } = { ...fresh.props, ...old.props };
+    return { ...fresh, props: { ...props, title: named ? props.title : title,
+      ...Object.fromEntries(Object.entries({ height, width, view }).filter(([, v]) => v !== undefined)) } };
   }
   if (old.type === "table" && old.content?.columnWidths && fresh.content?.columnWidths?.length === old.content.columnWidths.length) {
     return { ...fresh, props, content: { ...fresh.content, columnWidths: old.content.columnWidths } };
@@ -407,7 +421,13 @@ export function unwrapBlocks(doc: Block[], ids: string[]): Edited {
     }
     let inner: Block[];
     if (b.type === "columnList") inner = (b.children ?? []).flatMap((c: Block) => c.children ?? []);
-    else if (b.type === "column") throw new EditError("Use the columns' own id.");
+    else if (b.type === "column") {
+      // Some of the columns, or one: the columns they are.
+      const list = p.parents[p.parents.length - 1];
+      const r = unwrapBlocks(out, [list.id]);
+      const left = ids.filter((x) => x !== id && !list.children.some((c: Block) => c.id === x));
+      return left.length ? (() => { const more = unwrapBlocks(r.doc, left); return { doc: more.doc, landed: [...r.landed, ...more.landed] }; })() : r;
+    }
     else if (b.type === "callout") inner = b.children ?? [];
     else if ((b.children ?? []).length) {
       const plain = b.type === "toggleListItem" ? { ...b, type: "paragraph" }

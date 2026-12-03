@@ -332,7 +332,8 @@ _WITHIN = {"type": "string", "description": "optional: a heading's id; \"all …
 _SECTION = {"type": "boolean", "description": "for headings: true = the whole section under it too (how they are moved), false = its line only"}
 _PLACE = {"type": "string", "enum": ["before", "after", "inside", "start", "end"],
           "description": "before / after the block `of`, at its level (after a heading: right under its title). inside `of`: "
-                         "SUB-items of a list item; content of a toggle, callout or column; the END of a heading's section. "
+                         "SUB-items of a list item; content of a toggle, callout or column; one more column of columns; the END of a "
+                         "heading's section. "
                          "start / end of the whole note"}
 _OF = {"type": "string", "description": "the block's id"}
 _COLOR = {"type": "string", "description": "gray, brown, red, orange, yellow, green, blue, purple, pink, or default (none)"}
@@ -361,7 +362,8 @@ SCHEMAS: list[dict] = [
          "width": {"type": "number", "description": "a picture's, live block's or column's width, percent of the page (100 = full)"},
          "height": {"type": "integer", "description": "a live block's height in px"},
          "view": {"type": "string", "enum": ["preview", "code", "split"], "description": "how a live block shows"},
-         "start": {"type": "integer", "description": "a numbered list's first number"}},
+         "start": {"type": "integer", "description": "a numbered list's first number"},
+         "bold": _FLAG, "italic": _FLAG, "underline": _FLAG, "strike": _FLAG},
          "required": ["ids"]}},
     {"name": "note.text",
      "description": "Change WORDS where they are: find + replace_with, or find + a style (bold, text_color, link…), in one call. "
@@ -462,8 +464,8 @@ are inside it. A plain heading's SECTION is the lines after it, down to the next
 level or higher. You change the note with the note tools, and only with them: the student never
 has to click, paste or insert anything.
 PICK THE TOOL BY WHAT CHANGES, and give it every block at once:
-- what blocks are or look like (type, level, toggle, colour, alignment, tick, callout kind or
-  icon, language, caption, size): note.format. "Titles in blue": ids ["all h2"].
+- what blocks are or look like (type, level, toggle, colour, alignment, a to-do's tick = checked,
+  callout kind or icon, language, caption, size): note.format. "Titles in blue": ids ["all h2"].
 - some words (replace, remove, bold, colour, highlight, link): note.text. Everywhere or in `ids`.
 - a table's cells, rows, columns, order, colours: note.table.
 - place or order: note.move (a list of ids without a place = that order).
@@ -577,10 +579,27 @@ def _format_set(turn: NoteTurn, args: dict, ids: list[str]) -> tuple[dict, str]:
                 v *= 100
         s[key] = round(v, 1) if key == "width" else int(v)
         said.append(f"{key} {s[key]}{'%' if key == 'width' else ''}")
+    for key, word in (("bold", "bold"), ("italic", "italic"), ("underline", "underlined"), ("strike", "struck")):
+        v = _bool(args.get(key))
+        if v is not None:
+            s[key] = v
+            said.append(word if v else f"not {word}")
     if not s:
         raise NoteOpError("Say what to change: type, level, toggle, text_color, background, align, checked, callout, icon, "
                           "language, caption, title, width…")
     return s, ", ".join(said)
+
+
+def _list_of_title(turn: NoteTurn, args: dict, ids: list[str], s: dict) -> None:
+    """"Make the glossary a numbered list", aimed at the glossary's title."""
+    if s.get("type") not in ("bullet", "numbered", "todo") or _bool(args.get("section")) is not None or len(ids) != 1:
+        return
+    n = flat_section(turn, ids[0])
+    if not n:
+        return
+    under = [nt._line(turn.outline[i]) for i in _span(turn, ids[0])[1:6]]
+    raise NoteOpError(f"{turn.label(ids[0])} is a title: this would make the title itself a list item. Give the ids of the blocks "
+                      f"under it ({'; '.join(under)}), or \"section\": true for all of them.")
 
 
 def _style(args: dict) -> tuple[dict, list[str]]:
@@ -694,8 +713,14 @@ def _block_count(html: str) -> int:
                                                                                          r"<\1>", html), re.I))
 
 
+#: Markdown's bold, written out of habit ("**Gain**: output"); not 2**3.
+_MD_BOLD = re.compile(r"(?<![\w*])\*\*(?=\S)([^*\n]+?)(?<=\S)\*\*(?![\w*])")
+
+
 def execute(tool: str, args: dict, turn: NoteTurn, worksheet: Any = None) -> tuple[str, dict]:
     """→ (what it does, in words; the operation for the page)."""
+    # A single value written as a list in a string ('["callout"]').
+    args = {k: m.group(1) if isinstance(v, str) and (m := re.fullmatch(r'\s*\["([^"\[\]]*)"\]\s*', v)) else v for k, v in args.items()}
     if tool == "note.read":
         refs = _listed(args.get("ids")) or _listed(args.get("id"))
         ids = blocks(turn, args)
@@ -704,6 +729,7 @@ def execute(tool: str, args: dict, turn: NoteTurn, worksheet: Any = None) -> tup
     if tool == "note.format":
         ids = blocks(turn, args)
         s, said = _format_set(turn, args, ids)
+        _list_of_title(turn, args, ids, s)
         op = {"action": "format", "ids": ids, "set": s}
         if _bool(args.get("section")):
             op["section"] = True
@@ -712,6 +738,10 @@ def execute(tool: str, args: dict, turn: NoteTurn, worksheet: Any = None) -> tup
     if tool == "note.text":
         if args.get("replace_with") is not None:
             args = {**args, "replace": args["replace_with"]}
+        if re.search(r"<input\b[^>]*checkbox", str(args.get("replace") or ""), re.I):
+            raise NoteOpError("To tick or untick to-dos: note.format with checked: true / false. Their words stay.")
+        if args.get("replace") is not None and "**" not in str(args.get("find") or ""):
+            args = {**args, "replace": _MD_BOLD.sub(r"<strong>\1</strong>", str(args["replace"]))}
         find_ = args.get("find")
         find_ = None if find_ in (None, "") else str(find_)
         ids = blocks(turn, args, need=False)
@@ -764,6 +794,9 @@ def execute(tool: str, args: dict, turn: NoteTurn, worksheet: Any = None) -> tup
         tables = [i for i in ids if turn.outline[turn.index(i)].get("type") == "table"]
         if not tables:                              # a section's, a box's one table
             inside = [str(turn.outline[k]["id"]) for k in _span(turn, ids[0]) if turn.outline[k].get("type") == "table"]
+            if len(inside) != 1 and turn.outline[turn.index(ids[0])].get("type") in ("columnList", "column"):
+                raise NoteOpError("Those are columns side by side, not a table. One more column: note.insert, place inside, of the "
+                                  "columnList. Their order: note.move a column before the other. Side by side no more: note.wrap in nothing.")
             if len(inside) != 1:
                 every = [nt._line(b) for b in turn.outline if b.get("type") == "table"]
                 raise NoteOpError("That block is not a table." + (f" The note's tables: {'; '.join(every[:6])}" if every else " The note has no table."))
@@ -797,6 +830,9 @@ def execute(tool: str, args: dict, turn: NoteTurn, worksheet: Any = None) -> tup
         ids = blocks(turn, args)
         kind = str(args.get("in") or args.get("kind") or "").strip().lower().replace(" ", "_").replace("-", "_")
         kind = {"none": "nothing", "unwrap": "nothing", "out": "nothing", "column": "columns", "box": "callout", "toggle_list": "toggle"}.get(kind, kind)
+        if kind.upper().removesuffix("_CALLOUT").removesuffix("_BOX") in _CALLOUTS:
+            args = {"callout": kind.upper().removesuffix("_CALLOUT").removesuffix("_BOX"), **args}
+            kind = "callout"
         if kind == "nothing":
             return f"open {_these(turn, ids)}, keeping what is in it", {"action": "unwrap", "ids": ids}
         if kind not in ("callout", "toggle", "toggle_heading", "columns"):
@@ -813,6 +849,10 @@ def execute(tool: str, args: dict, turn: NoteTurn, worksheet: Any = None) -> tup
             w["icon"] = str(args["icon"]).strip()
         if args.get("level"):
             w["level"] = max(1, min(6, int(re.sub(r"\D", "", str(args["level"])) or 3)))
+        if kind == "callout" and len(ids) == 1 and turn.outline[turn.index(ids[0])].get("type") == "quote":
+            # A quote "made a box": not a quote in a box.
+            return f"{_these(turn, ids)}: as a callout", {"action": "format", "ids": ids, "set": {
+                "type": "callout", **{k: w[k] for k in ("callout", "icon") if k in w}}}
         section = _section(turn, args, ids, "put it in with")
         names = {"callout": "a callout", "toggle": "a toggle", "toggle_heading": "a toggle heading", "columns": "columns"}
         return f"put {_these(turn, ids)} in {names[kind]}" + (f" “{w['title'][:40]}”" if w.get("title") else ""), \
