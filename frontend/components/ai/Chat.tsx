@@ -36,7 +36,7 @@ import { offerDraft, stageDraft, undoDraft, type NoteDraft } from "@/lib/noteDra
 import { UNIT_ADDED_EVENT, UNIT_RUN_EVENT, UNIT_RUN_STATE, type UnitRunDetail, type UnitRunState } from "@/lib/units";
 import { sendAck } from "@/lib/chatAck";
 import type { ChatStep } from "@/lib/askChat";
-import { noteOpsFor, NOTE_OP_EVENT, type NoteOp, type NoteOpStateDetail } from "@/lib/noteOps";
+import { noteOpsFor, NOTE_OP_EVENT, NOTE_OPS_VERSION, type NoteOpsHandle, type NoteOp, type NoteOpStateDetail } from "@/lib/noteOps";
 import { NoteOpsReview } from "./NoteOpsReview";
 import { turnReceipt, withReceipts, type HistoryMessage } from "@/lib/turnReceipt";
 import type { SkillDraftProposal } from "@/lib/skills";
@@ -530,7 +530,8 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
                              session_note_ids: opts.where.sessionNoteIds ?? [],
                              // The open note as its editor holds it: what the chat's note.*
                              // tools address. Left out when the note isn't open here.
-                             note_outline: noteOpsFor(opts.where.noteId)?.outline() } : {}),
+                             note_outline: open?.outline(),
+                             ...(open ? { note_ops_version: NOTE_OPS_VERSION, ...noteContext(open) } : {}) } : {}),
           ...(opts.job ? { job: opts.job.skill, focus: opts.job.focus } : {}),
         }),
       });
@@ -1592,6 +1593,12 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
       </div>
     </div>
   );
+}
+
+/** The open note beyond its blocks: its title, what is selected, what the AI changed in it. */
+function noteContext(open: NoteOpsHandle): Record<string, unknown> {
+  const c = open.context?.();
+  return c ? { note_title: c.title, note_selection: c.selection, note_changes: c.changes } : {};
 }
 
 function insertBefore(prev: StreamItem[], pivotId: string, item: StreamItem): StreamItem[] {

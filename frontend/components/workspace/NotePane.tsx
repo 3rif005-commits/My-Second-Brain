@@ -27,10 +27,11 @@ import { compactBlockHtml } from "@/components/editor/editorAI";
 import { useNoteUnits, type UnitHooks } from "./useNoteUnits";
 import { createOrderedSave } from "@/lib/orderedSave";
 import {
-  applyOp, noteOutline, readBlocks, registerNoteOps, undoOp, NOTE_OP_EVENT,
-  type Applied, type NoteOp, type NoteOpStateDetail, type OpResult, type OpState, type OpTarget,
+  noteOutline, registerNoteOps, NOTE_OP_EVENT,
+  type NoteOpStateDetail, type OpResult, type OpState,
   pictureUrls,
 } from "@/lib/noteOps";
+import { NoteRunner } from "@/lib/noteRunner";
 import { pictureProblem } from "@/lib/pictureProblem";
 import { UnitMarks, UnitProgressLine, RuleMarks } from "./UnitMarks";
 
@@ -208,6 +209,8 @@ export function NotePane({
   // The page's title heads the pane, as it heads the note page: without it the
   // pane opened on bare text (or nothing) and you couldn't tell which note it was.
   const [title, setTitle] = useState(note.title);
+  const titleRef = useRef(note.title);
+  titleRef.current = title;
   const titleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saveTitle = useCallback((val: string) => {
     if (titleTimer.current) clearTimeout(titleTimer.current);
@@ -616,10 +619,10 @@ export function NotePane({
     return () => window.removeEventListener(UNIT_RUN_EVENT, on);
   }, [note.id, partReady, solveHere, outlineNow]);
 
-  // ── the chat's changes to this note (lib/noteOps.ts) ──
+  // ── the chat's changes to this note (lib/noteRunner.ts) ──
   // Applied here, in the open editor; the chat is told what happened (lib/chatAck.ts).
   // New blocks are tinted until the student goes on; each change can be undone.
-  const appliedOps = useRef<Map<string, Applied>>(new Map());
+  const runnerRef = useRef<NoteRunner | null>(null);
   const keptOps = useRef<Set<string>>(new Set());
   const sourceItems = useRef<Map<string, SourceInsert>>(new Map());
   const [pendingIds, setPendingIds] = useState<string[]>([]);
@@ -627,68 +630,59 @@ export function NotePane({
     const announce = (opId: string, state: OpState, error?: string) =>
       window.dispatchEvent(new CustomEvent<NoteOpStateDetail>(NOTE_OP_EVENT,
         { detail: { opId, noteId: note.id, state, error } }));
-    const tinted = () => setPendingIds([...appliedOps.current].flatMap(([id, a]) =>
-      keptOps.current.has(id) ? [] : a.landed));
-    const target = () => editorRef.current as unknown as OpTarget | null;
-    /** One change taken back; throws when it can't be. */
-    const takeBack = (opId: string) => {
-      const a = appliedOps.current.get(opId);
-      const t = target();
-      if (!a || !t) throw new Error("Nothing to undo here any more — use Ctrl+Z in the note.");
-      undoOp(t, a);
-      appliedOps.current.delete(opId);
-      keptOps.current.delete(opId);
-      tinted();
-      announce(opId, "undone");
-      return a.op.summary;
-    };
-    const run = async (op: NoteOp): Promise<OpResult> => {
-      const t = target();
-      const ed = editorRef.current;
-      if (!t || !ed) return { ok: false, error: "The note isn't open." };
-      if (op.action === "read") {
-        return { ok: true, html: compactBlockHtml(await ed.blocksHtml(readBlocks(t, op))) };
-      }
-      if (op.action === "undo") {
-        const order = [...appliedOps.current.keys()].reverse().slice(0, op.steps ?? 1);
-        if (!order.length) return { ok: false, error: "there is no change of yours left to take back "
-          + "since this page was opened (the student can use Ctrl+Z, or the page's version history)" };
-        const back: string[] = [];
-        for (const id of order) {
-          try { back.push(takeBack(id)); }
-          catch (e) {
-            const error = e instanceof Error ? e.message : "it could not be undone";
-            if (!back.length) return { ok: false, error };
-            return { ok: true, data: { taken_back: back, not_taken_back: error } };
-          }
-        }
-        return { ok: true, data: { taken_back: back } };
-      }
-      for (const r of (op.inserts ?? []) as SourceInsert[]) sourceItems.current.set(r.token, r);
-      const html = op.html?.includes("[[src:")
-        ? placeSourceItems(op.html, [...sourceItems.current.values()], note.id) : op.html;
-      const a = await applyOp(t, { ...op, html });
-      // The editor has the last word: what landed must be there.
-      const landed = a.landed.filter((id) => t.getBlock(id));
-      if (op.action !== "delete" && !landed.length) return { ok: false, error: "the editor did not take it" };
-      appliedOps.current.set(op.id, a);
-      userEditedRef.current = true;             // a later Insert appends, never replaces this
-      tinted();
-      if (landed[0]) ed.scrollToBlock(landed[0]);
-      return { ok: true, landed };
+    const tinted = () => setPendingIds(runnerRef.current?.landed((id) => keptOps.current.has(id)) ?? []);
+    const runner = (): NoteRunner => {
+      if (!editorRef.current) throw new Error("The note isn't open.");
+      if (runnerRef.current) return runnerRef.current;
+      const made = editorRef.current.runner();
+      const now = () => editorRef.current?.runner() ?? made;
+      runnerRef.current = new NoteRunner({
+        get document() { return now().document; },
+        schema: made.schema,
+        transact: (fn) => now().transact(fn),
+        getBlock: (id) => now().getBlock(id),
+        insertBlocks: (blocks, id, where) => now().insertBlocks(blocks, id, where),
+        removeBlocks: (blockIds) => now().removeBlocks(blockIds),
+        replaceBlocks: (remove, insert) => now().replaceBlocks(remove, insert),
+        updateBlock: (id, update) => now().updateBlock(id, update),
+        html: async (blocks) => compactBlockHtml(await now().html(blocks)),
+        parse: (html, op) => {
+          for (const r of (op.inserts ?? []) as SourceInsert[]) sourceItems.current.set(r.token, r);
+          return now().parse(html.includes("[[src:") ? placeSourceItems(html, [...sourceItems.current.values()], note.id) : html, op);
+        },
+        title: () => titleRef.current,
+        setTitle: (val) => { setTitle(val); titleRef.current = val; saveTitle(val); },
+      });
+      return runnerRef.current;
     };
     return registerNoteOps(note.id, {
       outline: outlineNow,
+      context: () => {
+        const r = runnerRef.current;
+        return {
+          title: titleRef.current,
+          selection: editorRef.current?.selection() ?? undefined,
+          changes: (r?.changes ?? []).slice(-12).map((c) => ({ id: c.op.id, what: c.op.summary.slice(0, 160), undone: c.undone })),
+        };
+      },
       look: async () => {
         await Promise.all(pictureUrls(editorRef.current?.getDocument() ?? []).slice(0, 80).map(pictureProblem));
       },
       apply: async (op) => {
         applyingRef.current = true;                 // the AI's writing, not the student's typing
+        const quiet = op.action === "read" || op.action === "undo";
         let r: OpResult;
-        try { r = await run(op); }
-        catch (e) { r = { ok: false, error: e instanceof Error ? e.message : "It could not be applied." }; }
+        try {
+          r = await runner().apply(op);
+          if (r.ok && op.action !== "read") {
+            userEditedRef.current = true;           // a later Insert appends, never replaces this
+            for (const id of r.ids ?? []) announce(id, runner().change(id)?.undone ? "undone" : "applied");
+            tinted();
+            if (r.landed?.[0]) editorRef.current?.scrollToBlock(r.landed[0]);
+          }
+        } catch (e) { r = { ok: false, error: e instanceof Error ? e.message : "It could not be applied." }; }
         finally { setTimeout(() => { applyingRef.current = false; }, 400); }
-        if (op.action !== "read" && op.action !== "undo") announce(op.id, r.ok ? "applied" : "failed", r.error);
+        if (!quiet) announce(op.id, r.ok ? "applied" : "failed", r.error);
         void sendAck(note.id, op.ack, { ...r, ...(op.action === "read" ? {} : { outline: outlineNow() }) });
         return r;
       },
@@ -698,17 +692,26 @@ export function NotePane({
         announce(opId, "kept");
       },
       keepAll: () => {
-        for (const id of appliedOps.current.keys()) keptOps.current.add(id);
+        for (const c of runnerRef.current?.changes ?? []) keptOps.current.add(c.op.id);
         tinted();
       },
       undo: (opId) => {
         applyingRef.current = true;
-        try { takeBack(opId); }
-        catch (e) { announce(opId, "failed", e instanceof Error ? e.message : "It could not be undone."); }
-        finally { setTimeout(() => { applyingRef.current = false; }, 400); }
+        void (async () => {
+          try {
+            const c = runner().change(opId);
+            if (!c || c.undone) throw new Error("Nothing to undo here any more: use Ctrl+Z in the note.");
+            await runner().swap(c);
+            keptOps.current.delete(opId);
+            tinted();
+            announce(opId, "undone");
+          } catch (e) {
+            announce(opId, "failed", e instanceof Error ? e.message : "It could not be undone.");
+          } finally { setTimeout(() => { applyingRef.current = false; }, 400); }
+        })();
       },
     });
-  }, [note.id, outlineNow]);
+  }, [note.id, outlineNow, saveTitle]);
 
   const handleBlocksApplied = useCallback((blocks: AnyBlock[]) => {
     registerAnchors(blocks, "replace");

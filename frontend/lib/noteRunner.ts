@@ -1,0 +1,206 @@
+// One open note the chat can change: its operations (services/agent/note_tools.py) applied
+// to the editor, remembered, undone and done again. The note pane and the test lab
+// (evals/editor.eval.ts) run this same code.
+import { type Block, type Edited, EditError, deleteBlocks, emptyLines, find, insertBlocks, locate, moveBlocks, must,
+  replaceBlocks, runOf, sectionRun, unitsOf, unwrapBlocks, walk, type Where, wrapBlocks } from "./noteTree";
+import { type EditorLike, duplicated, reconcile, swapChange } from "./noteReconcile";
+import { editText, type TextEdit } from "./noteText";
+import { formatBlocks, type FormatSet } from "./noteFormat";
+import { editTable, type TableEdit } from "./noteTable";
+import type { NoteOp, OpResult } from "./noteOps";
+
+export interface RunnerEditor extends EditorLike {
+  /** The AI's HTML as blocks (source items and kept blocks put back). */
+  parse: (html: string, op: NoteOp) => Promise<Block[]>;
+  /** Blocks as HTML the AI can write back. */
+  html: (blocks: Block[]) => Promise<string>;
+  title?: () => string;
+  setTitle?: (title: string) => void | Promise<void>;
+  icon?: () => string;
+  setIcon?: (icon: string) => void | Promise<void>;
+}
+
+/** A change the chat made, and what taking it back needs. */
+export interface Change {
+  op: NoteOp;
+  /** Which request it was part of. */
+  turn: string;
+  before: Block[];
+  after: Block[];
+  page?: { title?: [string, string]; icon?: [string, string] };
+  landed: string[];
+  undone: boolean;
+}
+
+const KEPT_CHANGES = 60;
+
+export class NoteRunner {
+  changes: Change[] = [];
+  constructor(private ed: RunnerEditor) {}
+
+  /** The blocks of the last changes still standing (the tint). */
+  landed(skip: (opId: string) => boolean): string[] {
+    return this.changes.flatMap((c) => (c.undone || skip(c.op.id) ? [] : c.landed));
+  }
+
+  change(opId: string): Change | undefined { return this.changes.find((c) => c.op.id === opId); }
+
+  async read(op: NoteOp): Promise<OpResult> {
+    const doc = this.ed.document;
+    let blocks: Block[];
+    if (op.ids?.length) {
+      // Headings asked for one by one are their sections, as with one.
+      blocks = unitsOf(doc, op.ids, op.section !== false).flat();
+    } else {
+      const target = must(doc, op.target ?? "");
+      const b = target.list[target.at];
+      blocks = op.through ? runOf(doc, b.id, op.through) : b.type === "heading" ? sectionRun(target.list, target.at) : [b];
+    }
+    const html = await this.ed.html(blocks);
+    const live: Record<string, string> = {};
+    if (blocks.length <= 6) walk(blocks, (b) => { if (b.type === "interactive") live[String(b.id).slice(0, 8)] = String(b.props?.html ?? "").slice(0, 12000); });
+    return { ok: true, html, ...(Object.keys(live).length ? { data: { live_code: live } } : {}) };
+  }
+
+  private where(op: NoteOp): Where | null {
+    const say = (id: string, side: "after" | "before" | "inside"): Where => {
+      if (side !== "inside" && (id === "start" || id === "end")) return id;
+      if (!find(this.ed.document, id)) throw new EditError("The place it was meant for is no longer in the note.");
+      return { id, side };
+    };
+    if (op.inside) return say(op.inside, "inside");
+    if (op.before) return say(op.before, "before");
+    if (op.after) return say(op.after, "after");
+    return null;
+  }
+
+  private async edit(doc: Block[], op: NoteOp): Promise<Edited> {
+    const named = op.ids ?? (op.target ? (op.through ? runOf(doc, op.target, op.through).map((b) => b.id) : [op.target]) : []);
+    // A column moved, boxed or rewritten: what is in it.
+    const ids = !["move", "wrap", "replace", "format"].includes(op.action) ? named : named.flatMap((id) => {
+      const b = find(doc, id);
+      return b?.type === "column" && !(op.action === "format" && op.set?.width !== undefined) ? (b.children ?? []).map((c: Block) => c.id) : [id];
+    });
+    const need = () => { if (!ids.length) throw new EditError("Say which blocks (`ids`)."); for (const id of ids) must(doc, id); return ids; };
+    switch (op.action) {
+      case "insert": {
+        const blocks = await this.ed.parse(op.html ?? "", op);
+        if (!blocks.length) throw new EditError("Nothing could be added.");
+        return insertBlocks(this.ed.document, this.where(op) ?? "end", blocks);
+      }
+      case "replace": {
+        need();
+        const run = op.section ? unitsOf(doc, ids, true).flat() : ids.map((id) => { const p = must(doc, id); return p.list[p.at]; });
+        const p = must(doc, run[0].id);
+        for (const [i, b] of run.entries()) {
+          if (p.list[p.at + i]?.id !== b.id) throw new EditError("Those blocks are not side by side: replace them one at a time.");
+        }
+        const blocks = await this.ed.parse(op.html ?? "", op);
+        return replaceBlocks(this.ed.document, run, blocks);
+      }
+      case "delete": return deleteBlocks(doc, need(), op.section);
+      case "move": return moveBlocks(doc, need(), this.where(op), { section: op.section, copy: op.copy });
+      case "format": return formatBlocks(doc, need(), (op.set ?? {}) as FormatSet, op.section);
+      case "text": return editText(doc, { ...(op.text as TextEdit), ...(ids.length ? { ids } : {}) });
+      case "table": return editTable(doc, need()[0], (op.table ?? {}) as TableEdit);
+      case "wrap": {
+        const w = op.wrap ?? { kind: "" };
+        return wrapBlocks(doc, need(), w.kind, w, op.section);
+      }
+      case "unwrap": return unwrapBlocks(doc, need());
+      default: throw new EditError(`This page can't do “${op.action}” yet: reload it.`);
+    }
+  }
+
+  async apply(op: NoteOp): Promise<OpResult> {
+    if (op.action === "read") return this.read(op);
+    if (op.action === "undo") return this.takeBack(op);
+    if (op.action === "page") return this.page(op);
+    const r = await this.edit(this.ed.document, op);
+    const before = this.ed.document;
+    const twice = duplicated(r.doc);
+    if (twice.length) throw new EditError("That would put a block in the note twice.");
+    reconcile(this.ed, r.doc);
+    const after = this.ed.document;
+    if (after === before || JSON.stringify(after) === JSON.stringify(before)) {
+      throw new EditError("Nothing changed: the note is like that already.");
+    }
+    const landed = r.landed.filter((id) => locate(after, id));
+    if (r.landed.length && !landed.length) throw new EditError("The editor did not take it.");
+    this.remember({ op, turn: op.turn ?? op.id, before, after, landed, undone: false });
+    return { ok: true, landed, ...(r.data ? { data: r.data } : {}) };
+  }
+
+  private async page(op: NoteOp): Promise<OpResult> {
+    const p = op.page ?? {};
+    const was: NonNullable<Change["page"]> = {};
+    if (p.title !== undefined) {
+      if (!this.ed.setTitle || !this.ed.title) throw new EditError("This page's title can't be changed from here.");
+      if (p.title === this.ed.title()) throw new EditError("That is its title already.");
+      was.title = [this.ed.title(), p.title];
+      await this.ed.setTitle(p.title);
+    }
+    if (p.icon !== undefined) {
+      if (!this.ed.setIcon || !this.ed.icon) throw new EditError("This page's icon can't be changed from here.");
+      was.icon = [this.ed.icon(), p.icon];
+      await this.ed.setIcon(p.icon);
+    }
+    if (!was.title && !was.icon) throw new EditError("Say the new title.");
+    const doc = this.ed.document;
+    this.remember({ op, turn: op.turn ?? op.id, before: doc, after: doc, page: was, landed: [], undone: false });
+    return { ok: true, landed: [], data: { ...p } };
+  }
+
+  private remember(c: Change): void {
+    this.changes.push(c);
+    if (this.changes.length > KEPT_CHANGES) this.changes.shift();
+  }
+
+  /** One change taken back, or done again. Throws when that part was changed since. */
+  async swap(c: Change): Promise<void> {
+    const [from, to] = c.undone ? [c.before, c.after] : [c.after, c.before];
+    if (c.page) {
+      const pick = c.undone ? 1 : 0;
+      if (c.page.title) await this.ed.setTitle?.(c.page.title[pick]);
+      if (c.page.icon) await this.ed.setIcon?.(c.page.icon[pick]);
+    } else {
+      const next = swapChange(this.ed.document, from, to);
+      if (duplicated(next).length) throw new EditError("What it would put back is in the note already.");
+      reconcile(this.ed, next);
+    }
+    c.undone = !c.undone;
+  }
+
+  private async takeBack(op: NoteOp): Promise<OpResult> {
+    const redo = !!op.redo;
+    const pool = [...this.changes].reverse().filter((c) => c.undone === redo);
+    if (redo) pool.reverse();
+    let list: Change[];
+    if (op.change) {
+      list = pool.filter((c) => c.op.id === op.change || c.op.id.startsWith(op.change!));
+      if (!list.length) return { ok: false, error: redo ? "that change is not one that was undone" : "there is no such change to take back (it was undone already, or the page was reloaded)" };
+    } else if (op.steps) list = pool.slice(0, op.steps);
+    else {
+      // What the last request changed; its own last change when this request made some.
+      const turn = pool[0]?.turn;
+      list = !redo && turn === op.turn ? pool.slice(0, 1) : pool.filter((c) => c.turn === turn);
+    }
+    if (!list.length) {
+      return { ok: false, error: redo ? "nothing was undone that could be done again"
+        : "there is no change of yours left to take back since this page was opened (the student can use Ctrl+Z, or the page's version history)" };
+    }
+    const done: string[] = [], ids: string[] = [];
+    for (const c of list) {
+      try { await this.swap(c); done.push(c.op.summary); ids.push(c.op.id); }
+      catch (e) {
+        const error = e instanceof Error ? e.message : "it could not be undone";
+        if (!done.length) return { ok: false, error };
+        return { ok: true, data: { [redo ? "done_again" : "taken_back"]: done, not_done: error }, ids };
+      }
+    }
+    return { ok: true, data: { [redo ? "done_again" : "taken_back"]: done }, ids };
+  }
+
+  /** The note's empty lines, for the chat. */
+  empties(): string[] { return emptyLines(this.ed.document); }
+}

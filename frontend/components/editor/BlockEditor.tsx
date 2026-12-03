@@ -35,7 +35,11 @@ import { modelFileFrom, modelTitle, uploadModel } from "@/lib/modelDrop";
 import { useToast } from "@/app/providers";
 import { freshFileUrl } from "@/lib/freshFileUrl";
 import { extractEmbeddedBlocks, restoreEmbeddedBlocks, mermaidToDiagrams } from "@/lib/embeddedBlocks";
-import { restoreKept, writableHtml } from "@/lib/writableHtml";
+import { writableHtml } from "@/lib/writableHtml";
+import { parseDraft } from "./draftHtml";
+import { noteSelection, type NoteSelection } from "@/lib/noteSelection";
+import type { RunnerEditor } from "@/lib/noteRunner";
+import type { EditorLike } from "@/lib/noteReconcile";
 import { pictureProblem } from "@/lib/pictureProblem";
 import { insertDatabaseBlock } from "../database/DatabaseBlock";
 import { insertButtonBlock } from "../database/ButtonBlock";
@@ -198,10 +202,14 @@ export interface BlockEditorHandle {
   sectionHtml: (headingId: string) => Promise<string>;
   /** Put these blocks in place of a heading's section (Back to old); save; → what landed. */
   replaceSectionWithBlocks: (headingId: string, blocks: AnyBlock[]) => AnyBlock[];
-  // ── the chat's changes to the note (lib/noteOps.ts) ──
+  // ── the chat's changes to the note (lib/noteRunner.ts) ──
+  /** The editor as the chat's changes need it; every change is saved. */
+  runner: () => EditorLike & Pick<RunnerEditor, "html"> & { parse: (html: string, op?: unknown) => Promise<AnyBlock[]> };
+  /** What the student has selected, and where their cursor is. */
+  selection: () => NoteSelection | null;
   /** Parse HTML and put it before a block (the note's start); save; returns what landed. */
   insertHtmlBefore: (blockId: string, html: string) => Promise<AnyBlock[]>;
-  /** Put these blocks back after (or before) a block — how a deletion is undone; save. */
+  /** Put these blocks back after (or before) a block; save. */
   insertBlocksAt: (blockId: string, blocks: AnyBlock[], where: "after" | "before") => AnyBlock[];
   /** Remove these blocks (those still there); save. */
   removeBlockIds: (blockIds: string[]) => void;
@@ -430,26 +438,7 @@ export const BlockEditor = forwardRef<BlockEditorHandle, BlockEditorProps>(
     // A generated draft → blocks, with the callout bodies BlockNote's own
     // parser would drop (see calloutChildren.ts).
     const ownHtml = async (b: AnyBlock): Promise<string> => editor.blocksToHTMLLossy([b]);
-    const blockStarting = (idStart: string) => {
-      let hit: AnyBlock | undefined;
-      editor.forEachBlock((b: AnyBlock) => {
-        if (String(b.id).toLowerCase().startsWith(idStart)) hit = b;
-        return !hit;
-      });
-      return hit;
-    };
-    const parseDraftHtml = async (draftHtml: string): Promise<AnyBlock[]> => {
-      // Ready-made blocks (source inserts, citation pills) skip the HTML parser.
-      const { html, embedded } = extractEmbeddedBlocks(restoreKept(draftHtml, blockStarting));
-      const doc = new window.DOMParser().parseFromString(html, "text/html");
-      const { strippedHtml, calloutChildren } = await extractCalloutChildren(
-        mergeRedundantToggleHeadings(inlineMathInTableCells(doc.body.innerHTML)),
-        async (h: string) => (await editor.tryParseHTMLToBlocks(h)) as AnyBlock[]
-      );
-      const rawParsed = await editor.tryParseHTMLToBlocks(strippedHtml);
-      return mermaidToDiagrams(
-        restoreEmbeddedBlocks(attachCalloutChildren(rawParsed as AnyBlock[], calloutChildren), embedded));
-    };
+    const parseDraftHtml = (draftHtml: string, keepIds = false): Promise<AnyBlock[]> => parseDraft(editor, draftHtml, keepIds);
 
     useImperativeHandle(ref, () => ({
       // Callers save what this returns, so it is the stored form.
@@ -679,6 +668,28 @@ export const BlockEditor = forwardRef<BlockEditorHandle, BlockEditorProps>(
       async blockHtml(blockId: string) {
         const b = editor.getBlock(blockId);
         return b ? await writableHtml([b], ownHtml, false) : "";
+      },
+      runner() {
+        return {
+          get document() { return editor.document as AnyBlock[]; },
+          schema: editor.schema,
+          // One change of the chat is one step of Ctrl+Z, and saved at once.
+          transact: <T,>(fn: () => T): T => {
+            const out = editor.transact(() => fn()) as T;
+            saveNow();
+            return out;
+          },
+          getBlock: (id: string) => editor.getBlock(id) as AnyBlock | undefined,
+          insertBlocks: (blocks: AnyBlock[], id: string, where: "before" | "after") => editor.insertBlocks(blocks, id, where) as AnyBlock[],
+          removeBlocks: (blockIds: string[]) => { editor.removeBlocks(blockIds); },
+          replaceBlocks: (remove: AnyBlock[], insert: AnyBlock[]) => editor.replaceBlocks(remove, insert),
+          updateBlock: (id: string, update: AnyBlock) => editor.updateBlock(id, update),
+          parse: async (draft: string) => sanitizeBlocks(await parseDraftHtml(draft, true)),
+          html: (blocks: AnyBlock[]) => writableHtml(blocks, ownHtml, true, pictureProblem),
+        };
+      },
+      selection() {
+        return noteSelection(editor, lastUserBlockRef.current);
       },
       async blocksHtml(blocks: AnyBlock[]) {
         return await writableHtml(blocks, ownHtml, true, pictureProblem);

@@ -116,15 +116,15 @@ export async function writableHtml(blocks: AnyBlock[], own: (b: AnyBlock) => Pro
 
 /** Put the blocks back that `data-keep` placeholders stand for. Throws when one names
  *  a block the note no longer has: the AI is told, rather than a picture lost. */
-export function restoreKept(html: string, find: (idStart: string) => AnyBlock | undefined): string {
+export function restoreKept(html: string, find: (idStart: string) => AnyBlock | undefined, keepIds = false): string {
   if (!html.includes("data-keep")) return html;
   const doc = new DOMParser().parseFromString(html, "text/html");
   for (const el of [...doc.querySelectorAll("[data-keep]")]) {
-    const id = (el.getAttribute("data-keep") ?? "").trim().toLowerCase();
+    const id = (el.getAttribute("data-keep") ?? "").replace(/[^\w-]/g, "").toLowerCase();
     const block = id.length >= 4 ? find(id) : undefined;
     if (!block) throw new Error(`data-keep="${id}" names no block of the note`);
     const holder = doc.createElement("div");
-    holder.innerHTML = embedBlocksHtml([withoutIds(block)]);
+    holder.innerHTML = embedBlocksHtml([keepIds ? block : withoutIds(block)]);
     el.replaceWith(holder.firstElementChild!);
   }
   return doc.body.innerHTML;
