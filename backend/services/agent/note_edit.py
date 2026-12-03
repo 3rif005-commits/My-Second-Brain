@@ -68,7 +68,13 @@ _KIND_OF = {
     "audio": ("audio", None), "file": ("file", None), "live": ("interactive", None), "diagram": ("interactive", None),
     "divider": ("divider", None), "line": ("divider", None), "empty": ("empty", None), "blank": ("empty", None),
     "column": ("columnList", None), "source": ("checkpoint", None), "pill": ("checkpoint", None), "button": ("button", None),
-    "database": ("database", None)}
+    "database": ("database", None),
+    "p": ("paragraph", None), "li": ("bulletListItem", None), "ul": ("bulletListItem", None), "ol": ("numberedListItem", None),
+    "number": ("numberedListItem", None), "ordered": ("numberedListItem", None), "unordered": ("bulletListItem", None),
+    "blockquote": ("quote", None), "pre": ("codeBlock", None), "img": ("image", None), "hr": ("divider", None),
+    "bulletlistitem": ("bulletListItem", None), "numberedlistitem": ("numberedListItem", None),
+    "checklistitem": ("checkListItem", None), "togglelistitem": ("toggleListItem", None), "codeblock": ("codeBlock", None),
+    "subheading": ("heading", 3), "subtitle": ("heading", 3)}
 _CALLOUTS = ("OVERVIEW", "NOTE", "TIP", "IMPORTANT", "WARNING", "CAUTION", "FORMULA", "ANALOGY", "EXAM")
 _ALL = re.compile(r"^(?:all|every|each)\s+(?:the\s+|of\s+the\s+)?(.+)$", re.I)
 

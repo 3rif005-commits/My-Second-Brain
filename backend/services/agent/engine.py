@@ -131,10 +131,13 @@ CLAIM = re.compile(
     rf"|(?:let me|i(?:'ll|’ll| will)|i am going to|i(?:'m|’m) going to)\s+{_ADV}(?:{_DO_VERBS})\b"
     rf"|i(?:'m|’m| am)\s+{_ADV}(?:{_DOING_VERBS})"
     rf"|(?:has|have) (?:now )?been (?:{_DONE_VERBS})"
+    rf"|(?:is|are) now (?:\w+ )?(?:{_DONE_VERBS}|alphabetical|bold|italic|underlined|red|blue|green|yellow|orange|purple|pink|"
+    r"gr[ae]y|brown|collapsible|gone|in (?:order|alphabetical order|bold|italic)|h[1-6]|"
+    r"an? \w+ ?(?:callout|box|heading|list|table|toggle|quote|checklist))\b"
     r"|is being (?:written|added|inserted|solved)"
     r"|j'ai (?:ajouté|inséré|supprimé|remplacé|écrit|dessiné|résolu)"
     r"|je vais (?:ajouter|insérer|supprimer|remplacer|écrire|dessiner|résoudre)"
-    r")|^\s*done\b",
+    rf")|^\s*done\b|^\s*(?:{_DONE_VERBS}) (?:the|all|your|both|every|each|it|them)\b",
     re.I | re.M)
 
 SAY_DO_NUDGE = (

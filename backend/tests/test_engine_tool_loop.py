@@ -317,6 +317,15 @@ async def test_a_call_written_as_words_is_taken_back_and_made():
     assert not engine.written_call("Done: [tool: undefined] is gone.")
 
 
+def test_a_change_claimed_in_other_words_is_still_a_claim():
+    for said in ("The glossary bullets are now sorted alphabetically: **Alias**, **Cutoff**, **Gain**.", "Sorted the glossary.",
+                 "All four titles are now blue.", "The quote is now an exam callout.", "The list is now in alphabetical order."):
+        assert engine.claims_action(said), said
+    for said in ("The TLB is in the Paging section.", "A queue is sorted by arrival time.", "Nothing was changed: there is no such paragraph.",
+                 "Data centers are now the biggest buyers."):
+        assert not engine.claims_action(said), said
+
+
 def test_an_announced_step_is_told_from_an_offer():
     assert engine.announces_step("The figure is in. Now I'll make the sentence a red quote.")
     assert engine.announces_step("Let me check the source pages for the third style.")
