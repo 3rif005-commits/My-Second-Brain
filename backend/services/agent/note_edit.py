@@ -553,8 +553,10 @@ HOW TO WORK:
 - Exactly what they asked, nothing else: no other block, word, colour or order changes. A part deleted
   or moved: what mentions it elsewhere stays as it is (say it in your answer if it matters). Words
   given in quotes or after a colon are written as given.
-- "this", "here", "the selected text": ids ["selection"] (<selection> below). "The second paragraph":
-  count in the outline, top to bottom, only blocks of that kind.
+- "this", "here", "the selected text": ids ["selection"] (<selection> below). "The second paragraph", "the
+  last table": ids ["2nd paragraph"], ["last table"]. The app counts; you never do.
+- A part translated or rewritten: ALL of its words (title, quotes, boxes, lists, table cells). note.read its
+  title, then one note.replace of it with section: true, the same blocks in the same order.
 - Each result tells you what the note holds now, with the ids of new blocks: use those next. NOT DONE
   means the note did not change: fix the call, or tell the student why it can't be done.
 - Nothing changes without a tool call. Never say you changed something that no result shows. When
@@ -1026,6 +1028,8 @@ def _keep_special(turn: NoteTurn, bid: str, last: str | None, html: str, *, sect
     end += turn.under(end) if not section else 0
     if first == end and (nt.TOKEN.search(html) or "data-sb-blocks" in html):
         return                                      # one picture for another
+    if first == end and turn.outline[first].get("type") == "image" and not re.search(r"<(?:img|figure)\b", html, re.I):
+        return                                      # a picture named by itself, for something else
     kept = nt._KEEP_ID.findall(html)
     special = {**nt.KEPT_TYPES, "database": "database", "button": "button"}
     lost = [b for b in turn.outline[first:end + 1] if b.get("type") in special

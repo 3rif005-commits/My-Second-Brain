@@ -173,6 +173,21 @@ def test_the_whole_note_is_not_flattened_by_a_type():
     assert run("note.format", ids=["all paragraphs"], type="bullet")["set"]["type"] == "bullet"
 
 
+def test_an_id_with_one_slip_is_still_that_block():
+    t = lambda: NoteTurn("n1", [B(0x27fa2279, 0, "paragraph", "a"), B(0x93bc1105, 0, "paragraph", "b")], acks=True, version=2, turn_id="t1")
+    for slip in ("27f2279", "27fa2297", "27fa2270", "27faa2279"):
+        assert run("note.delete", t(), ids=[slip])["ids"][0].startswith("27fa2279"), slip
+    for wrong in ("27fb3379", "11111111"):
+        with pytest.raises(NoteOpError, match="No block"):
+            run("note.delete", t(), ids=[wrong])
+
+
+def test_a_picture_replaced_by_something_else():
+    assert run("note.replace", ids=["000000c4"], html="<p>TODO image</p>")["action"] == "replace"
+    with pytest.raises(NoteOpError, match="would remove the picture"):
+        run("note.replace", ids=["000000c4"], html="<figure><img src='x'><figcaption>New</figcaption></figure>")
+
+
 def test_the_end_of_a_list_is_after_its_last_item():
     op = run("note.insert", place="end", of="000000b2", html="<ul><li>zfs</li></ul>")
     assert op["after"][6:8] == "b3" and "inside" not in op
@@ -238,7 +253,7 @@ def test_a_table_however_the_arguments_come():
 
 def test_a_rewrite_keeps_pictures_and_the_rest_of_a_section():
     with pytest.raises(NoteOpError, match="note.format"):
-        run("note.replace", id="000000c4", html="<p>gone</p>")
+        run("note.replace", id="000000c4", html="<figure><img src='x'></figure>")
     with pytest.raises(NoteOpError, match="would stay"):
         run("note.replace", id="000000a1", html="<h2>Storage</h2><p>new</p>")
     assert run("note.replace", id="000000a1", html="Storage")["html"] == "<h2>Storage</h2>"

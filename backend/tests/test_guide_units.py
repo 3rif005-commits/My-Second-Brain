@@ -302,7 +302,7 @@ def test_guide_map_gate(monkeypatch):
 def test_the_chat_is_told_a_guide_map_is_not_written_yet():
     from services.agent.engine import units_job_reply
     told = units_job_reply({"kind": "units", "guide": True, "found": {"chapters": 4}}, can_solve=False)
-    assert "4 chapters" in told and "guide.write" in told and "Nothing is written yet" in told
+    assert "4 chapters" in told and "guide.write" in told and "nothing is written yet" in told
     assert "click" not in told
 
 

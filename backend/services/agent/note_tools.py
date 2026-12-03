@@ -45,6 +45,17 @@ class NoteOpError(Exception):
     """Told to the model: what to fix before the change can be proposed."""
 
 
+def _near(a: str, b: str) -> bool:
+    """One edit apart (a letter changed, missing or too many; two swapped)."""
+    if abs(len(a) - len(b)) > 1:
+        return False
+    i = 0
+    while i < min(len(a), len(b)) and a[i] == b[i]:
+        i += 1
+    x, y = a[i:], b[i:]
+    return x[1:] == y[1:] or x[1:] == y or x == y[1:] or (x[:2] == y[:2][::-1] and x[2:] == y[2:])
+
+
 @dataclass
 class NoteTurn:
     """The open note as the browser sent it: [{id, depth, type, text}], page order."""
@@ -89,6 +100,11 @@ class NoteTurn:
         if not hits and len(r) > 8 and re.fullmatch(r"[0-9a-f-]+", r):
             # A short id with characters after it ("cdda33ce7c").
             hits = [i for i in ids if i.lower().startswith(r[:8])]
+        if not hits and 6 <= len(r) <= 10 and re.fullmatch(r"[0-9a-f]+", r) and not any(i.lower().startswith(r[:8]) for i in self.was):
+            # One character lost, added or mistaken ("27f2279" for 27fa2279), and no other id near it.
+            hits = [i for i in ids if _near(r, i.lower()[:8])]
+            if len(hits) > 1:
+                hits = []
         if len(hits) == 1:
             return hits[0]
         if not hits:
