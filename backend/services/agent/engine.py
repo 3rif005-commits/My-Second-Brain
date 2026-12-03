@@ -2015,8 +2015,10 @@ async def _stream_loop(
                     if answer is not None and answer.get("outline") is not None:
                         note_turn.outline = list(answer["outline"])
                     _answer(slot, ("NOT CONFIRMED: " if answer is None else "NOT DONE, the note is "
-                                   "unchanged: ") + why + ("" if reading else ". Read that part again "
-                                   "(note.read) before you retry, or tell the student it was not done."))
+                                   "unchanged: ") + why.rstrip(".") + ("." if reading else ". Read that part again "
+                                   "(note.read) before you retry, or tell the student it was not done."
+                                   if answer is None or note_turn.version < 2 else
+                                   ". Fix the call, or tell the student it was not done."))
                     if not reading:
                         record.did(slot["id"], tool, f"{note_op['summary']} — NOT done: {why[:160]}",
                                    change=False)
@@ -2028,7 +2030,9 @@ async def _stream_loop(
                 else:
                     result = told_now
                 seen_calls[call_key] = True
-                if not reading:
+                if not reading and (answer.get("data") or {}).get("unchanged"):
+                    record.did(slot["id"], tool, f"{note_op['summary']} — it was like that already")
+                elif not reading:
                     record.did(slot["id"], tool, note_op["summary"])
                     # The note is different now: what was read of it may be read again, and
                     # an earlier change made again (undone in between, say).

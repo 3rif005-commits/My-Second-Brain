@@ -745,12 +745,12 @@ def place_token(turn: NoteTurn, after: Any, record: dict, *, replace: Any = None
             raise NoteOpError("`replace` takes one block, not a section.")
         turn.placed.add(str(record["token"]))
         return {"action": "replace", "target": bid, "html": f"<p>{record['token']}</p>", "inserts": [record],
-                "note_id": turn.note_id, "summary": f"Put {thing} in place of the {turn.label(bid)}"}
+                "note_id": turn.note_id, "turn": turn.turn_id, "summary": f"Put {thing} in place of the {turn.label(bid)}"}
     where = turn.resolve(after, allow_ends=True)
     turn.placed.add(str(record["token"]))
     what = _where(turn, where, f"add {thing}")
     return {"action": "insert", "after": where, "html": f"<p>{record['token']}</p>",
-            "inserts": [record], "note_id": turn.note_id, "summary": what[0].upper() + what[1:]}
+            "inserts": [record], "note_id": turn.note_id, "turn": turn.turn_id, "summary": what[0].upper() + what[1:]}
 
 
 #: Lines of the note shown back after a change.

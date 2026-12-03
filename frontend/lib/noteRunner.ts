@@ -133,7 +133,7 @@ export class NoteRunner {
     }
     const landed = r.landed.filter((id) => locate(after, id));
     if (r.landed.length && !landed.length) throw new EditError("The editor did not take it.");
-    this.remember({ op, turn: op.turn ?? op.id, before, after, landed, undone: false });
+    this.remember({ op, turn: op.turn || op.id, before, after, landed, undone: false });
     return { ok: true, landed, ...(r.data ? { data: r.data } : {}) };
   }
 
@@ -153,7 +153,7 @@ export class NoteRunner {
     }
     if (!was.title && !was.icon) throw new EditError("Say the new title.");
     const doc = this.ed.document;
-    this.remember({ op, turn: op.turn ?? op.id, before: doc, after: doc, page: was, landed: [], undone: false });
+    this.remember({ op, turn: op.turn || op.id, before: doc, after: doc, page: was, landed: [], undone: false });
     return { ok: true, landed: [], data: { ...p } };
   }
 
