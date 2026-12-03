@@ -396,6 +396,11 @@ export function formatBlocks(doc: Block[], ids: string[], set: FormatSet, sectio
       if (s.icon !== undefined && s.type !== "callout") set1((b) => (b.type === "callout" ? { ...b, props: { ...b.props, calloutIcon: s.icon } } : "only a callout has an icon"));
       for (const [key, ok, word] of WHAT) {
         if (s[key] === undefined || (key === "language" && s.type === "code")) continue;
+        // A list's first number is its first item's; 1 is what it is without.
+        if (key === "start") {
+          const at = locate(out.doc, one)!;
+          if (at.list[at.at].type === "numberedListItem" && (at.list[at.at - 1]?.type === "numberedListItem" || (s.start === 1 && !at.list[at.at].props?.start))) continue;
+        }
         set1((b) => (!ok(b) ? word : key === "view" && !["preview", "code", "split"].includes(String(s.view)) ? "view is preview, code or split"
           : { ...b, props: { ...b.props, [key]: s[key] } }));
       }

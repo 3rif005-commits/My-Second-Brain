@@ -80,6 +80,14 @@ export class NoteRunner {
   private async edit(doc: Block[], op: NoteOp): Promise<Edited> {
     const named = op.ids ?? (op.target ? (op.through ? runOf(doc, op.target, op.through).map((b) => b.id) : [op.target]) : []);
     // A column moved, boxed or rewritten: what is in it.
+    const parts = named.map((id) => find(doc, id));
+    const owner = named.length && parts.every((b) => b?.type === "column") ? locate(doc, named[0])?.parents.at(-1) : undefined;
+    // The columns themselves: put in another order, or one beside another.
+    if (op.action === "move" && owner && !op.copy && named.every((id) => locate(doc, id)?.parents.at(-1)?.id === owner.id)) {
+      const to = this.where(op);
+      const beside = to && typeof to !== "string" ? (to.side === "inside" ? null : find(owner.children ?? [], to.id)) : null;
+      if (op.sort || !to || beside?.type === "column") return moveBlocks(doc, named, to, { sort: op.sort });
+    }
     const ids = !["move", "wrap", "replace", "format"].includes(op.action) ? named : named.flatMap((id) => {
       const b = find(doc, id);
       return b?.type === "column" && !(op.action === "format" && op.set?.width !== undefined) ? (b.children ?? []).map((c: Block) => c.id) : [id];

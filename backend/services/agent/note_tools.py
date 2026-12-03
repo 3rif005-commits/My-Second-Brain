@@ -86,6 +86,9 @@ class NoteTurn:
         if exact:
             return exact[0]
         hits = [i for i in ids if len(r) >= 4 and i.lower().startswith(r)]
+        if not hits and len(r) > 8 and re.fullmatch(r"[0-9a-f-]+", r):
+            # A short id with characters after it ("cdda33ce7c").
+            hits = [i for i in ids if i.lower().startswith(r[:8])]
         if len(hits) == 1:
             return hits[0]
         if not hits:

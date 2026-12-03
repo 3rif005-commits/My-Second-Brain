@@ -158,7 +158,8 @@ def find(turn: NoteTurn, ref: Any, *, scope: range | None = None) -> list[str]:
         ids = [str(i) for i in sel.get("ids") or []] or ([str(sel["cursor"])] if sel.get("cursor") else [])
         ids = [i for i in ids if i in turn.ids()]
         if not ids:
-            raise NoteOpError("Nothing is selected in the note. Ask the student which part they mean.")
+            raise NoteOpError("Nothing is selected in the note. Find what they mean in the outline (ids), or by its words (note.text "
+                              "find); ask the student only when nothing there fits.")
         return ids
     if low in ("all", "everything", "the whole note", "the note", "*"):
         return [str(b["id"]) for i, b in enumerate(turn.outline)
@@ -375,6 +376,8 @@ SCHEMAS: list[dict] = [
          "replace_with": {"type": "string", "description": "what they become; \"\" removes them. $…$ is a formula. Without `find`: "
                                                            "the whole new text of the ONE block in `ids` (rename a title)"},
          "ids": {**_IDS, "description": "optional: only in these blocks. " + _IDS["description"]}, "within": _WITHIN,
+         "whole": {"type": "string", "enum": ["sentence", "block"], "description": "what is found grows to the whole sentence it "
+                                                                              "is in (\"the sentence that starts with…\"), or to the block's whole text"},
          "bold": _FLAG, "italic": _FLAG, "underline": _FLAG, "strike": _FLAG, "code": _FLAG,
          "text_color": _COLOR, "background": {**_COLOR, "description": "highlight: " + _COLOR["description"]},
          "link": {"type": "string", "description": "a web address; \"\" removes the link"},
@@ -486,7 +489,8 @@ stands for a block you can't write (picture, live block, source pill): leave it 
 THE HTML you write: <h2>–<h6>, <p>, <ul>/<ol>/<li> (a list in an <li> is nested), to-dos
 <ul><li><input type="checkbox"> …</li></ul> (checked: ticked), <table> with <th>, <blockquote>,
 <hr>, maths $…$ (in a line) or $$…$$ (alone), callouts <div data-type="callout"
-data-callout-type="TIP|NOTE|IMPORTANT|WARNING|CAUTION|FORMULA|EXAM|OVERVIEW|ANALOGY"><p>…</p></div>, toggles
+data-callout-type="TIP"><p>…</p></div> (kinds and their colours: TIP green, NOTE gray, IMPORTANT yellow, WARNING
+orange, CAUTION red, FORMULA purple, EXAM pink, OVERVIEW blue, ANALOGY brown; "a red box" is CAUTION), toggles
 <details><summary>title</summary>…</details> (a toggle heading: <summary><h3>…</h3></summary>),
 columns <div data-type="columns"><div data-type="column">…</div><div data-type="column">…</div></div>,
 code <pre><code class="language-python">…</code></pre>, <strong>, <em>, <u>, <s>, <code>, <a href>,
@@ -500,8 +504,9 @@ HOW TO WORK:
 - Do everything the student asked in this one message, then answer in a sentence or two. Several
   independent changes: several calls at once. Never ask permission for what they asked, never stop
   to ask them to say "continue".
-- Exactly what they asked, nothing else: no other block, word, colour or order changes. Words given
-  in quotes or after a colon are written as given.
+- Exactly what they asked, nothing else: no other block, word, colour or order changes. A part deleted
+  or moved: what mentions it elsewhere stays as it is (say it in your answer if it matters). Words
+  given in quotes or after a colon are written as given.
 - "this", "here", "the selected text": ids ["selection"] (<selection> below). "The second paragraph":
   count in the outline, top to bottom, only blocks of that kind.
 - Each result tells you what the note holds now, with the ids of new blocks: use those next. NOT DONE
@@ -783,6 +788,9 @@ def execute(tool: str, args: dict, turn: NoteTurn, worksheet: Any = None) -> tup
             text["style"] = st
         if not st and "replace" not in text:
             raise NoteOpError("Say what they become in the same call: `replace_with`, or bold, italic, text_color, background, link…")
+        whole = str(args.get("whole") or "").strip().lower()
+        if whole in ("sentence", "block", "paragraph") and find_ is not None:
+            text["whole"] = "sentence" if whole == "sentence" else "block"
         for key, name in (("match_case", "matchCase"), ("whole_word", "wholeWord"), ("regex", "regex")):
             v = _bool(args.get(key))
             if v is not None:

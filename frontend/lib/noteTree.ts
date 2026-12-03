@@ -172,6 +172,7 @@ const NO_CHILDREN = new Set(["table", "image", "video", "audio", "file", "intera
 /** The doc with `blocks` put there. */
 /** Blocks as a column of their own (the columns of columns, as they are). */
 function asColumns(blocks: Block[]): Block[] {
+  if (blocks.every((b) => b.type === "column")) return blocks;
   if (blocks.every((b) => b.type === "columnList")) return blocks.flatMap((b) => b.children ?? []);
   return [{ id: newId(), type: "column", props: { width: 1 }, children: blocks.flatMap((b) => (b.type === "columnList" ? (b.children ?? []).flatMap((c: Block) => c.children ?? []) : [b])) }];
 }
@@ -210,12 +211,25 @@ const idsOf = (blocks: Block[]) => blocks.map((b) => b.id);
 
 // ── the edits ───────────────────────────────────────────────────────────────
 
+/** A numbered item put after another one is its next: it carries no number of its own. */
+function counted(list: Block[], fresh: Set<string>): Block[] {
+  return list.map((b, i) => {
+    const kids = b.children?.length ? counted(b.children, fresh) : b.children;
+    const next = kids === b.children ? b : { ...b, children: kids };
+    if (!fresh.has(b.id) || b.type !== "numberedListItem" || b.props?.start === undefined || list[i - 1]?.type !== "numberedListItem") return next;
+    const props = { ...b.props };
+    delete props.start;
+    return { ...next, props };
+  });
+}
+
 export function insertBlocks(doc: Block[], where: Where, blocks: Block[]): Edited {
   const fresh = withIds(blocks);
   // An empty note is one empty line: what is added takes its place.
   const base = doc.length && doc.every(isEmptyLine) && (where === "start" || where === "end"
     || doc.some((b) => b.id === (where as { id: string }).id)) ? [] : null;
-  return { doc: base ? fresh : place(doc, where, fresh), landed: idsOf(fresh) };
+  const out = base ? fresh : place(doc, where, fresh);
+  return { doc: base ? out : counted(out, new Set(idsOf(fresh))), landed: idsOf(fresh) };
 }
 
 export function deleteBlocks(doc: Block[], ids: string[], section = false): Edited {

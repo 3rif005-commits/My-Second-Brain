@@ -12,6 +12,7 @@ export interface TextEdit {
   replace?: string;                     // plain text, $…$ formulas, or inline html
   style?: TextStyle;
   matchCase?: boolean; wholeWord?: boolean; regex?: boolean;
+  whole?: "sentence" | "block";         // what is found grows to the sentence it is in, or to the whole text
   nth?: number;                         // only this match, counted from 1 (-1: the last)
   cells?: { rows?: number[]; columns?: number[] };   // only these cells of a table
 }
@@ -125,6 +126,11 @@ export function searchFor(e: TextEdit): RegExp {
     if (/^[\p{L}\p{N}]/u.test(e.find!.trim())) src = `(?<![\\p{L}\\p{N}])${src}`;
     if (/[\p{L}\p{N}]$/u.test(e.find!.trim())) src = `${src}(?![\\p{L}\\p{N}])`;
   }
+  // The sentence the words are in: "4.5" and "e.g" do not end one.
+  if (e.whole === "sentence") {
+    const in1 = "(?:[^.!?…\\n]|[.!?…](?=[^\\s]))";
+    src = `(?=\\S)${in1}*?${src}${in1}*[.!?…]*`;
+  } else if (e.whole === "block") src = `(?<![\\s\\S])[\\s\\S]*?${src}[\\s\\S]*`;
   return new RegExp(src, flags);
 }
 

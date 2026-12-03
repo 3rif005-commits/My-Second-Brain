@@ -89,7 +89,7 @@ def _(r: Run):
         + rest(r.before, r.after, "Analog", "Digital")
 
 
-@case("g-cols-third", "add a third column saying: Hybrid mixes both.", **G)
+@case("g-cols-third", "next to the analog and digital texts add a third column saying: Hybrid mixes both.", **G)
 def _(r: Run):
     return need((len(r.after.of("column")) == 3, f"{len(r.after.of('column'))} columns"), (r.after.order("Digital is sampled", "Hybrid mixes both"), "order")) \
         + rest(r.before, r.after, "Analog", "Digital", "Hybrid")
@@ -140,7 +140,7 @@ def _(r: Run):
 def _(r: Run):
     n = r.after.get("Exam on Monday")
     i = r.after.at("Exam on Monday")
-    return need((n is not None and i <= 1, f"place {i}")) + rest(r.before, r.after, "Exam on Monday")
+    return need((n is not None and i <= 1, f"place {i}"), (n and n.parent and n.parent.props.get("calloutType") == "CAUTION", "not red")) + rest(r.before, r.after, "Exam on Monday")
 
 
 @case("g-end-chapter", "at the end of chapter 1 add a tip: Always calibrate at two points.", **G)

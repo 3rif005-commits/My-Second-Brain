@@ -117,6 +117,7 @@ def test_odd_spellings_of_arguments():
 
 
 def test_slips_the_tools_absorb():
+    assert short(run("note.delete", ids=["000000a27c"])) == ["a2"]
     assert run("note.text", find="memory", replace_with="**RAM**: fast")["text"]["replace"] == "<strong>RAM</strong>: fast"
     assert run("note.text", find="x", replace_with="2**3 and a ** b")["text"]["replace"] == "2**3 and a ** b"
     with pytest.raises(NoteOpError, match="checked: true"):
@@ -156,6 +157,12 @@ def test_a_section_rewritten_from_its_title():
     assert op["section"] is True
     with pytest.raises(NoteOpError, match="would stay"):
         run("note.replace", id="000000a3", html="<h3>Other</h3><p>x</p>")
+
+
+def test_a_whole_sentence():
+    op = run("note.text", find="The details matter", whole="sentence", replace_with="")
+    assert op["text"] == {"find": "The details matter", "replace": "", "whole": "sentence"}
+    assert run("note.text", find="x", whole="paragraph", bold=True)["text"]["whole"] == "block"
 
 
 def test_moving_says_where():

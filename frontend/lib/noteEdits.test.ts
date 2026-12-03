@@ -90,6 +90,21 @@ describe("titles' numbers", () => {
   });
 });
 
+describe("a numbered list", () => {
+  it("made of bullets counts 1, 2, 3 even when told to start at 1", async () => {
+    await load("<ul><li>a</li><li>b</li><li>c</li></ul>");
+    await format(of("bulletListItem").map((b) => b.id), { type: "numbered", start: 1 });
+    expect(of("numberedListItem").map((b) => b.props.start)).toEqual([undefined, undefined, undefined]);
+    await format(of("numberedListItem").map((b) => b.id), { start: 5 });
+    expect(of("numberedListItem").map((b) => b.props.start)).toEqual([5, undefined, undefined]);
+  });
+  it("goes on counting through an item added to it", async () => {
+    await load("<ol><li>a</li><li>b</li></ol>");
+    await run({ action: "insert", after: id("b"), html: '<ol start="3"><li>c</li></ol>' });
+    expect(of("numberedListItem").map((b) => [words(b), b.props.start])).toEqual([["a", undefined], ["b", undefined], ["c", undefined]]);
+  });
+});
+
 describe("a list sorted by the app", () => {
   it("from A to Z, from Z to A, reversed; nested items go along", async () => {
     await load("<ul><li>Zebra<ul><li>stripes</li></ul></li><li>apple</li><li>Item 10</li><li>Item 9</li></ul>");
@@ -114,6 +129,18 @@ describe("columns", () => {
     expect(texts()).toEqual(["zero+more", "left", "right", "third"]);
     await run({ action: "insert", inside: of("column")[1].id, html: "<p>under left</p>" });
     expect(texts()).toEqual(["zero+more", "left+under left", "right", "third"]);
+  });
+  it("are swapped however it is asked, and keep their ids", async () => {
+    const ids = of("column").map((c: Any) => c.id);
+    await run({ action: "move", ids, sort: "reverse" });
+    expect(texts()).toEqual(["right", "left"]);
+    await run({ action: "move", ids: [...ids] });                              // "in this order"
+    expect(texts()).toEqual(["left", "right"]);
+    await run({ action: "move", ids: [ids[0]], after: ids[1] });
+    expect(texts()).toEqual(["right", "left"]);
+    expect(of("column").map((c: Any) => c.id)).toEqual([ids[1], ids[0]]);
+    await run({ action: "move", ids: [ids[0]], after: id("below") });           // out of the columns
+    expect(tree()).toEqual(["p right", "p below", "p left"]);
   });
   it("are swapped by moving one before the other", async () => {
     await run({ action: "move", ids: [of("column")[1].id], before: of("column")[0].id });
@@ -159,6 +186,18 @@ Kernel = 2</code></pre>`));
     expect(words(of("codeBlock")[0])).toBe("a = 1\nb = 2\nc = 3");
     await text({ find: "$$f = \\frac{1}{RC}$$", replace: "$$f = \\frac{1}{LC}$$" });
     expect(of("math")[0].props.latex).toBe("f = \\frac{1}{LC}");
+  });
+
+  it("grow to the sentence or the block they are in", async () => {
+    await load("<p>First one, 4.5 V. The details <strong>matter</strong> a lot: see p.3 for more! Last one.</p><p>The details matter here too.</p>");
+    await text({ find: "details matter", whole: "sentence", style: { textColor: "red" } });
+    expect(styles(doc()[0], "First one, 4.5 V. ")).toEqual({});
+    expect(words(doc()[0]).startsWith("First one")).toBe(true);
+    const r = await text({ find: "The details", whole: "sentence", replace: "" });
+    expect(r.data).toMatchObject({ replaced: "2 times" });
+    expect(words(doc()[0])).toBe("First one, 4.5 V. Last one.");
+    await text({ find: "Last", whole: "block", replace: "All new." });
+    expect(words(doc()[0])).toBe("All new.");
   });
 
   it("one block given a whole new text keeps its kind and its look", async () => {
