@@ -382,11 +382,102 @@ def load_elements(source_ids: list[str]) -> list[dict]:
 # from its reading; the student sees it. No instruction is added to the guide's
 # prompt for this.
 
-FIGURES_PER_SECTION = 3
+#: Pictures of code or text are only a fallback, so few; real figures are what the
+#: student came for (live 2026-12-03: code took the 3 places, the diagrams were left out).
+FIGURES_PER_SECTION = 12
+TEXT_PICTURES_PER_SECTION = 3
+#: A crop this much of its page is the slide itself.
+WHOLE_PAGE = 0.6
 #: A document figure belongs to an anchored section at most this many sections back.
 SECTION_REACH = 6
 _ANY_ANCHOR = re.compile(r'data-anchor="(\d+):([ps]):(\d+)')
 _H3_OPEN = re.compile(r"<h3\b[^>]*>", re.I)
+
+
+_CODE_LINE = re.compile(
+    r"^\s*\d+\s+\S|[;{}]\s*(?:(?:--|//|#).*)?$|:=|<=\s|^\s*(?:begin|end|else|elsif|process|entity|"
+    r"architecture|library|use|case|when|if|for|while|def|class|import|return)\b", re.I)
+
+
+def _is_text(reading: str) -> bool:
+    """A picture of code, text or a table (its reading is that text), not a figure."""
+    t = reading.strip()
+    if t.startswith(("```", "|")):
+        return True
+    lines = [ln for ln in t.splitlines() if ln.strip()]
+    return len(lines) > 1 and sum(bool(_CODE_LINE.search(ln)) for ln in lines) >= 0.6 * len(lines)
+
+
+def _words(text: str) -> set[str]:
+    return {w for w in re.findall(r"[^\W\d]\w+", text.lower())}
+
+
+def _already_written(reading: str, html: str) -> bool:
+    """The chapter has this picture's text as text."""
+    import html as h
+    words = _words(reading)
+    have = _words(h.unescape(re.sub(r"<[^>]+>", " ", html)))
+    return bool(words) and len(words & have) >= 0.85 * len(words)
+
+
+def _caption(reading: str) -> str:
+    t = reading.strip()
+    if t.startswith("|"):                           # a table's reading: its column names
+        first = t.split("\n", 1)[0]
+        cap = " · ".join(c.strip() for c in first.split("|") if c.strip(" -:")) or "Table"
+    elif _is_text(t):
+        cap = "From the source"
+    else:                                           # "1. VHDL language." is one title, not "1."
+        cap = ""
+        for part in re.split(r"(?<=[.!?])\s+|\n+", t):
+            cap = f"{cap} {part}".strip()
+            if len(cap) >= 25:
+                break
+    return cap if len(cap) <= 140 else cap[:137].rsplit(" ", 1)[0] + "…"
+
+
+def _page_shares(rows: list[dict], source_ids: list[str]) -> dict[int, float]:
+    """How much of its page each picture covers, by its place in `rows`."""
+    try:
+        metas = {r["id"]: (r.get("meta") or {}).get("page_sizes") or [] for r in
+                 _db().table("note_resources").select("id,meta").in_("id", source_ids).execute().data or []}
+        out = {}
+        for i, r in enumerate(rows):
+            sizes, b, page = metas.get(r["resource_id"]) or [], r.get("bbox") or [], int(r.get("page") or 0)
+            if len(b) == 4 and 0 < page <= len(sizes):
+                w, h = sizes[page - 1]
+                out[i] = (b[2] - b[0]) * (b[3] - b[1]) / ((w * h) or 1)
+        return out
+    except Exception as e:                          # noqa: BLE001
+        logger.info(f"guide figures: page sizes not read: {e}")
+        return {}
+
+
+def _thumb(path: str):
+    from services.workspace import storage
+    import io
+    from PIL import Image
+    if path not in _thumbs:
+        try:
+            im = Image.open(io.BytesIO(storage.download(path))).convert("RGB")
+            _thumbs[path] = (im.width / im.height, im.resize((128, 128)).convert("L").tobytes())
+        except Exception as e:                      # noqa: BLE001
+            logger.info(f"guide figure not compared: {e}")
+            return None
+        if len(_thumbs) > 300:
+            _thumbs.pop(next(iter(_thumbs)))
+    return _thumbs.get(path)
+
+
+_thumbs: dict[str, tuple] = {}
+
+
+def _same_picture(a: str, b: str) -> bool:
+    """The same figure, shown again on another slide."""
+    x, y = _thumb(a), _thumb(b)
+    if not x or not y or abs(x[0] - y[0]) > 0.03:
+        return False
+    return sum(abs(p - q) > 60 for p, q in zip(x[1], y[1])) < 0.003 * len(x[1])
 
 
 def load_figures(source_ids: list[str]) -> list[dict]:
@@ -396,7 +487,7 @@ def load_figures(source_ids: list[str]) -> list[dict]:
         return []
     try:
         rows = (_db().table("resource_elements")
-                .select("resource_id,page,order_index,image_path,description")
+                .select("resource_id,page,order_index,bbox,image_path,description")
                 .in_("resource_id", source_ids).eq("element_type", "image")
                 .order("page").order("order_index").execute().data or [])
     except Exception as e:                          # noqa: BLE001
@@ -413,19 +504,24 @@ def load_figures(source_ids: list[str]) -> list[dict]:
         logger.warning(f"guide figures: not signed: {e}")
         return []
     index = {sid: n for n, sid in enumerate(source_ids, start=1)}
-    out = []
+    share = _page_shares(rows, source_ids)
+    per_page: dict[tuple, int] = {}
     for r in rows:
+        k = (r["resource_id"], r.get("page"))
+        per_page[k] = per_page.get(k, 0) + 1
+    out = []
+    for i, r in enumerate(rows):
         url = urls.get(r["image_path"])
         if not url:
             continue
-        first = re.split(r"(?<=[.!?])\s|\n", r["description"].strip(), maxsplit=1)[0]
-        if first.startswith("|"):                   # a table's reading: its column names
-            first = " · ".join(c.strip() for c in first.split("|") if c.strip(" -:")) or "Table"
-        cap = first if len(first) <= 140 else first[:137].rsplit(" ", 1)[0] + "…"
+        # The whole slide beside its own figures shows them twice.
+        if share.get(i, 0) > WHOLE_PAGE and per_page[(r["resource_id"], r.get("page"))] > 1:
+            continue
         page = int(r.get("page") or 0)
         out.append({"source": index[r["resource_id"]], "kind": "p" if page else "s",
                     "pos": page or int(r.get("order_index") or 0), "url": url, "path": r["image_path"],
-                    "caption": cap + (f" (p. {page})" if page else "")})
+                    "text": r["description"] if _is_text(r["description"]) else "",
+                    "caption": _caption(r["description"]) + (f" (p. {page})" if page else "")})
     return out
 
 
@@ -469,12 +565,17 @@ def place_figures(html: str, pages: dict[int, set[int]], figures: list[dict]) ->
             anchored.append((int(a.group(1)), a.group(2), int(a.group(3)), end))
     if not anchored:
         return html, 0
-    put: dict[int, list[str]] = {}
-    for f in figures:
+    put: dict[int, list[dict]] = {}
+    shown: list[str] = []
+    for f in sorted(figures, key=lambda f: bool(f.get("text"))):     # real figures first
         if f["kind"] == "p" and pages.get(f["source"]) and f["pos"] not in pages[f["source"]]:
             continue                                # another chapter's page
         if f["url"] in html or _esc(f["url"]) in html:
+            if f.get("path"):
+                shown.append(f["path"])
             continue                                # already in (a redo kept it)
+        if f.get("text") and _already_written(f["text"], html):
+            continue
         best = None
         for src, kind, value, end in anchored:
             if src == f["source"] and kind == f["kind"] and value <= f["pos"] and (
@@ -486,10 +587,17 @@ def place_figures(html: str, pages: dict[int, set[int]], figures: list[dict]) ->
         if best is None or (f["kind"] == "s" and f["pos"] - best[0] > SECTION_REACH):
             continue
         slot = put.setdefault(best[1], [])
-        if len(slot) < FIGURES_PER_SECTION and not (f.get("path") and is_blank(f["path"])):
-            slot.append(figure_html(f))
+        of_kind = sum(bool(x.get("text")) == bool(f.get("text")) for x in slot)
+        if of_kind >= (TEXT_PICTURES_PER_SECTION if f.get("text") else FIGURES_PER_SECTION):
+            continue
+        path = f.get("path")
+        if path and (is_blank(path) or (not f.get("text") and any(_same_picture(path, p) for p in shown))):
+            continue
+        if path and not f.get("text"):
+            shown.append(path)
+        slot.append(f)
     for end in sorted(put, reverse=True):
-        html = html[:end] + "".join(put[end]) + html[end:]
+        html = html[:end] + "".join(figure_html(f) for f in sorted(put[end], key=lambda f: (f["source"], f["pos"]))) + html[end:]
     return html, sum(len(v) for v in put.values())
 
 

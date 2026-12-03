@@ -376,3 +376,49 @@ def test_a_blank_picture_is_not_put_in_the_guide(monkeypatch):
     monkeypatch.setattr(storage, "download", lambda p: png(p == "black.png"))
     html, n = g.place_figures(CH, {1: {2, 3, 4, 5}}, [{**FIG3, "path": "black.png"}, {**FIG5, "path": "ok.png"}])
     assert n == 1 and FIG5["url"] in html and FIG3["url"] not in html
+
+
+# ── code and whole slides are not figures (live 2026-12-03, VHDL weeks 6-7) ──
+
+CODE = "```\nlibrary IEEE;\nuse IEEE.std_logic_1164.all;\nentity gate is\n```"
+
+
+def test_captions_are_titles_not_numbers_or_code():
+    assert g._caption("1. VHDL language. A box labelled VHDL") .startswith("1. VHDL language.")
+    assert g._caption(CODE) == "From the source"
+    assert g._is_text("29  process (A)\n30  begin\n31    Z <= A;")
+    assert g._is_text("case SEL is\n  when \"01\" => Z <= A;\nend case;")
+    assert not g._is_text("Architecture. A box with inputs A and B.\nThe output is C; it is on the right.")
+
+
+def test_code_pictures_never_take_a_figures_place_and_go_only_where_the_code_is_missing():
+    codes = [{**FIG3, "url": f"https://s.test/c{i}.png", "text": CODE} for i in range(5)]
+    real = {**FIG3, "url": "https://s.test/real.png", "text": ""}
+    html, n = g.place_figures(CH, {1: {2, 3}}, codes + [real])
+    assert "real.png" in html and n == 1 + g.TEXT_PICTURES_PER_SECTION
+    written = CH.replace("<p>a</p>", "<pre>library IEEE; use IEEE.std_logic_1164.all; entity gate is</pre>")
+    html, n = g.place_figures(written, {1: {2, 3}}, codes + [real])
+    assert n == 1 and "c0.png" not in html
+
+
+def test_the_same_figure_on_two_slides_is_shown_once(monkeypatch):
+    monkeypatch.setattr(g, "is_blank", lambda p: False)
+    monkeypatch.setattr(g, "_same_picture", lambda a, b: True)
+    _, n = g.place_figures(CH, {1: {2, 3, 4, 5}}, [{**FIG3, "path": "a"}, {**FIG5, "path": "b"}])
+    assert n == 1
+
+
+def test_a_whole_slide_is_left_out_beside_its_own_figures(monkeypatch):
+    from services.workspace import storage
+    rows = [{"resource_id": "s", "page": p, "order_index": i, "image_path": f"{i}", "description": "A plot.", "bbox": b}
+            for i, (p, b) in enumerate([(1, [0, 0, 100, 80]), (2, [0, 0, 100, 80]), (2, [5, 5, 40, 40])])]
+
+    class Q:
+        def __init__(self, data): self.data = data
+        def __getattr__(self, _): return lambda *a, **k: self
+    class DB:
+        def table(self, name):
+            return Q(rows if name == "resource_elements" else [{"id": "s", "meta": {"page_sizes": [[100, 100]] * 2}}])
+    monkeypatch.setattr(g, "_db", lambda: DB())
+    monkeypatch.setattr(storage, "signed_urls", lambda paths, ttl: {p: "u" + p for p in paths})
+    assert [f["url"] for f in g.load_figures(["s"])] == ["u0", "u2"]
