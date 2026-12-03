@@ -67,6 +67,29 @@ describe("a section and its title", () => {
   });
 });
 
+describe("titles' numbers", () => {
+  const titles = () => of("heading").map(words);
+  it("follow the page order, again after a move", async () => {
+    await load("<h2>3. Filters</h2><h3>3.1 RC</h3><h2>Intro</h2><h2>1. Sensors</h2><h3>1.1 A</h3><h3>1.2 B</h3><h2>2) Last</h2>");
+    await format(of("heading").map((b) => b.id), { number: true });
+    expect(titles()).toEqual(["1. Filters", "1.1 RC", "Intro", "2. Sensors", "2.1 A", "2.2 B", "3) Last"]);
+    expect((await format(of("heading").map((b) => b.id), { number: true })).data).toEqual({ unchanged: true });
+    await format(of("heading").map((b) => b.id), { number: false, text_color: "red" });
+    expect(titles()).toEqual(["Filters", "RC", "Intro", "Sensors", "A", "B", "Last"]);
+    expect(of("heading")[2].props.textColor).toBe("red");
+  });
+  it("are given to titles that have none; a word before them stays", async () => {
+    await load("<h2>A</h2><h3>a</h3><h3>b</h3><h2><em>B</em></h2>");
+    await format(of("heading").map((b) => b.id), { number: true });
+    expect(titles()).toEqual(["1. A", "1.1 a", "1.2 b", "2. B"]);
+    expect(of("heading")[3].content).toMatchObject([{ text: "2. B", styles: { italic: true } }]);
+    await load("<h2>Exercise 4 · One</h2><h2>Exercise 2: Two</h2><p>x</p>");
+    await format(of("heading").map((b) => b.id), { number: true });
+    expect(titles()).toEqual(["Exercise 1 · One", "Exercise 2: Two"]);
+    await expect(format([of("paragraph")[0].id], { number: true })).rejects.toThrow(/headings/);
+  });
+});
+
 describe("columns", () => {
   const texts = () => of("column").map((c: Any) => c.children.map(words).join("+"));
   beforeEach(() => load('<div data-type="columns"><div data-type="column"><p>left</p></div><div data-type="column"><p>right</p></div></div><p>below</p>'));

@@ -23,6 +23,7 @@ export interface FormatSet {
   view?: string;                 // a live block's: preview, code, split
   wrap?: boolean;                // long lines of code
   start?: number;                // a numbered list's first number
+  number?: boolean;              // titles: numbered in page order (again); false: their numbers taken off
   bold?: boolean; italic?: boolean; underline?: boolean; strike?: boolean;   // all its words
 }
 
@@ -267,6 +268,48 @@ const WHAT: [keyof FormatSet, (b: Block) => boolean, string][] = [
   ["start", (b) => b.type === "numberedListItem", "only a numbered list has a first number"],
 ];
 
+const LABEL = /^((?:(?:chapter|part|section|unit|lecture|week|step|exercise|question|chapitre|partie|exercice|étape|semaine|cours)\s+)?)(\d+(?:\.\d+)*)([.):]?)(?=\s|$|[·:–—-])/iu;
+
+const todoOf = (doc: Block[], ids: string[], section: boolean): string[] => ids.flatMap((id) => {
+  const p = must(doc, id);
+  const out: string[] = [];
+  walk(section ? sectionRun(p.list, p.at) : [p.list[p.at]], (b) => out.push(b.id));
+  return section ? out : [id];
+});
+
+/** Titles numbered in page order: 1., 1.1, 1.2, 2. … Those that carry numbers keep their
+ *  way of writing them; when none does, all get one. `false`: the numbers go. */
+function numberTitles(doc: Block[], ids: string[], on: boolean): { doc: Block[]; landed: string[] } {
+  const want = new Set(ids);
+  const heads: Block[] = [];
+  walk(doc, (b) => { if (b.type === "heading" && want.has(b.id)) heads.push(b); });
+  if (!heads.length) throw new EditError("only titles are numbered: give headings");
+  const words = (b: Block) => toUnits(b.content).map((u) => u.s).join("");
+  const labelled = heads.filter((b) => LABEL.test(words(b)));
+  if (!on && !labelled.length) throw new EditError("those titles have no numbers");
+  const levels = [...new Set((labelled.length ? labelled : heads).map((b) => Number(b.props?.level ?? 2)))].sort();
+  const count: number[] = [];
+  let out = doc;
+  const landed: string[] = [];
+  for (const b of labelled.length ? labelled : heads) {
+    const units = toUnits(b.content);
+    const m = LABEL.exec(words(b));
+    const depth = m ? m[2].split(".").length - 1 : levels.indexOf(Number(b.props?.level ?? 2));
+    while (count.length < depth) count.push(1);
+    count.length = depth + 1;
+    count[depth] = (count[depth] ?? 0) + 1;
+    const label = on ? `${m?.[1] ?? ""}${count.join(".")}${m ? m[3] : depth ? "" : "."}${m ? "" : " "}` : "";
+    let cut = m ? m[0].length : 0;
+    if (!on) while (cut < units.length && /[\s.:)·–—-]/.test(units[cut].s)) cut++;
+    const styles = units.find((u) => !u.atom)?.styles ?? {};
+    const next = fromUnits([...[...label].map((s) => ({ s, styles })), ...units.slice(cut)]);
+    if (words({ ...b, content: next }) === words(b)) continue;
+    out = editBlock(out, b.id, (x) => ({ ...x, content: next }));
+    landed.push(b.id);
+  }
+  return { doc: out, landed };
+}
+
 /** Set how these blocks look, or what they are. `section`: each heading's whole section. */
 export function formatBlocks(doc: Block[], ids: string[], set: FormatSet, section = false): Edited {
   const out: Out = { doc, landed: [], skipped: [] };
@@ -275,6 +318,14 @@ export function formatBlocks(doc: Block[], ids: string[], set: FormatSet, sectio
   const s: FormatSet = { ...set };
   // A section made collapsible, or given a level: its heading's business alone.
   const whole = section && s.toggle === undefined && s.level === undefined && s.type !== "heading" && s.type !== "toggle";
+  if (s.number !== undefined) {
+    const r = numberTitles(doc, todoOf(doc, ids, section), s.number);
+    const rest = { ...s };
+    delete rest.number;
+    if (!Object.keys(rest).length) return r;
+    const more = formatBlocks(r.doc, ids, rest, section);
+    return { ...more, landed: [...new Set([...r.landed, ...more.landed])] };
+  }
   // A section put in a box: one box around it.
   if (whole && s.type === "callout") {
     const w = wrapBlocks(doc, ids, "callout", { callout: s.callout, icon: s.icon }, true);

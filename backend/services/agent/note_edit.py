@@ -363,6 +363,8 @@ SCHEMAS: list[dict] = [
          "height": {"type": "integer", "description": "a live block's height in px"},
          "view": {"type": "string", "enum": ["preview", "code", "split"], "description": "how a live block shows"},
          "start": {"type": "integer", "description": "a numbered list's first number"},
+         "number": {"type": "boolean", "description": "titles: true = numbered 1., 1.1, 2.… in page order, again after a move "
+                                                      "(ids [\"all headings\"]); false = their numbers taken off"},
          "bold": _FLAG, "italic": _FLAG, "underline": _FLAG, "strike": _FLAG},
          "required": ["ids"]}},
     {"name": "note.text",
@@ -464,6 +466,7 @@ are inside it. A plain heading's SECTION is the lines after it, down to the next
 level or higher. You change the note with the note tools, and only with them: the student never
 has to click, paste or insert anything.
 PICK THE TOOL BY WHAT CHANGES, and give it every block at once:
+- titles' numbers (after a move or a delete): note.format number, never by hand.
 - what blocks are or look like (type, level, toggle, colour, alignment, a to-do's tick = checked,
   callout kind or icon, language, caption, size): note.format. "Titles in blue": ids ["all h2"].
 - some words (replace, remove, bold, colour, highlight, link): note.text. Everywhere or in `ids`.
@@ -584,6 +587,10 @@ def _format_set(turn: NoteTurn, args: dict, ids: list[str]) -> tuple[dict, str]:
         if v is not None:
             s[key] = v
             said.append(word if v else f"not {word}")
+    v = _bool(args.get("number"))
+    if v is not None:
+        s["number"] = v
+        said.append("numbered in order" if v else "without numbers")
     if not s:
         raise NoteOpError("Say what to change: type, level, toggle, text_color, background, align, checked, callout, icon, "
                           "language, caption, title, width…")
@@ -885,7 +892,7 @@ def execute(tool: str, args: dict, turn: NoteTurn, worksheet: Any = None) -> tup
     if tool == "note.insert":
         where = _where(turn, args, need=True)
         side, at = next(iter(where.items()))
-        html, recs = nt._html_op(turn, worksheet, _items(turn, str(args.get("html") or ""), where), at=at)
+        html, recs = nt._html_op(turn, worksheet, _items(turn, _lines(str(args.get("html") or "")), where), at=at)
         return f"add {_what_html(html)} {_place(turn, where)}", {"action": "insert", **where, "html": html, **({"inserts": recs} if recs else {})}
 
     if tool == "note.insert_live":
@@ -903,7 +910,7 @@ def execute(tool: str, args: dict, turn: NoteTurn, worksheet: Any = None) -> tup
     if tool == "note.replace":
         bid = find(turn, args.get("id") or (_listed(args.get("ids")) or [None])[0])[0]
         through = turn.resolve(args.get("through")) if args.get("through") not in (None, "") else None
-        raw = str(args.get("html") or "")
+        raw = _lines(str(args.get("html") or ""))
         section = bool(_bool(args.get("section"))) and not through
         ids = turn.run(bid, through)[0] if through else [bid]
         raw = _items(turn, raw, {"after": bid})
@@ -962,6 +969,14 @@ def _keep_section(turn: NoteTurn, bid: str, html: str) -> None:
 _WHAT = (("data-sb-blocks", "a block"), ("data-type=\"callout\"", "a callout"), ("data-type=\"columns\"", "columns"), ("<table", "a table"),
          ("<pre", "code"), ("<details", "a toggle"), ("type=\"checkbox\"", "to-dos"), ("<blockquote", "a quote"), ("<ul", "a list"),
          ("<ol", "a list"), ("<hr", "a divider"), ("<h", "a heading"), ("[[src:", "a source item"), ("<p", "a paragraph"))
+
+
+def _lines(html: str) -> str:
+    """The outline's ⏎, copied into html: a line break."""
+    if "⏎" not in html:
+        return html
+    html = re.sub(r"<pre\b.*?</pre>", lambda m: re.sub(r" ?⏎ ?", "\n", m.group()), html, flags=re.S | re.I)
+    return re.sub(r"\s*⏎\s*", "<br>", html)
 
 
 def _items(turn: NoteTurn, html: str, where: dict) -> str:

@@ -128,6 +128,12 @@ def test_slips_the_tools_absorb():
         run("note.table", t, id="000000e2", add_columns=[{"header": "x"}])
 
 
+def test_titles_numbers_and_the_outlines_line_breaks():
+    assert run("note.format", ids=["all headings"], number=True)["set"] == {"number": True}
+    op = run("note.insert", place="end", html='<pre><code class="language-python">a = 1 ⏎ b = 2</code></pre><p>x ⏎ y</p>')
+    assert "a = 1\nb = 2" in op["html"] and "<p>x<br>y</p>" in op["html"]
+
+
 def test_moving_says_where():
     assert run("note.move", ids=["000000a2"], inside="000000b1")["inside"].startswith("000000b1")
     assert run("note.move", ids=["000000a2"], before="start")["after"] == "start"
