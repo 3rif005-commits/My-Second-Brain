@@ -584,6 +584,9 @@ async def run_turn(
 
     workspace_note = (request.current_note_id
                       if request.surface == "workspace" else None)
+    # The note open in an editor, on any page: what the note.* tools edit. Editing is
+    # the editor's, not the workspace's (2026-12-04: the plain note page could not be edited).
+    open_note = request.current_note_id if request.current_note_id and request.note_outline is not None else None
 
     # 1. Retrieve context — unfiltered. The privacy gate cuts it once the
     #    route is known (step 3), because what may be sent depends on where.
@@ -633,13 +636,14 @@ async def run_turn(
     # 3. Route, then cut the context to what may travel there.
     policy = routing_policy.load(user_id)
     ids = sorted({str(n["id"]) for n in notes if n.get("id")}
-                 | ({workspace_note, *session_notes} if workspace_note else set()))
+                 | ({workspace_note, *session_notes} if workspace_note else set())
+                 | ({open_note} if open_note else set()))
     levels = privacy.fetch_levels(ids, user_id) if ids else {}
     if levels is not None:
         # Known levels ride on the rows, so the gate does not look them up again.
         notes = [{**n, "sensitivity": levels[str(n["id"])]["level"]}
                  if str(n.get("id")) in levels else n for n in notes]
-    ws_title = ((levels or {}).get(workspace_note or "") or {}).get("title") or "this note"
+    ws_title = ((levels or {}).get(workspace_note or open_note or "") or {}).get("title") or "this note"
     signals = Signals(
         surface=request.surface, query=request.query,
         query_chars=len(request.query),
@@ -706,7 +710,7 @@ async def run_turn(
                                      policy, signals, scope, notes, ws_chunks,
                                      ws_titles, ws_title, workspace_note,
                                      matched, by_index, tier, thread_id,
-                                     message_id, ws_note_titles):
+                                     message_id, ws_note_titles, open_note):
             yield ev
 
 
@@ -717,7 +721,8 @@ async def _routed_turn(request: AgentRequest, user_id: str,
                        ws_title: str, workspace_note: str | None, matched,
                        by_index: bool, tier: Tier, thread_id: str,
                        message_id: str,
-                       ws_note_titles: dict[str, str] | None = None) -> AsyncIterator[dict[str, Any]]:
+                       ws_note_titles: dict[str, str] | None = None,
+                       open_note: str | None = None) -> AsyncIterator[dict[str, Any]]:
     """The rest of a chat turn, inside the privacy scope the route chose:
     everything read from here on — the prompt's notes and every tool result —
     is cut to the route's ceiling."""
@@ -729,16 +734,16 @@ async def _routed_turn(request: AgentRequest, user_id: str,
     # outline — an older page can't apply the operations — and the gate lets
     # the note's own text go on this route.
     note_turn: note_tools.NoteTurn | None = None
-    if workspace_note and request.note_outline is not None \
-            and privacy.check_note(workspace_note, ws_title):
+    open_note = open_note or (workspace_note if request.note_outline is not None else None)
+    if open_note and privacy.check_note(open_note, ws_title):
         note_turn = note_tools.NoteTurn(
-            workspace_note, list(request.note_outline), acks=request.client_acks,
+            open_note, list(request.note_outline), acks=request.client_acks,
             version=request.note_ops_version if request.client_acks else 0,
             turn_id=uuid.uuid4().hex[:12], title=request.note_title, asked=str(request.query or ""),
             selection=dict(request.note_selection or {}), changes=list(request.note_changes))
     # The note's worksheet plan, when it has one: the chat hands solving to it.
     worksheet_turn: note_tools.WorksheetTurn | None = None
-    if note_turn is not None:
+    if note_turn is not None and workspace_note:
         try:
             from services.workspace import units as _units
             plan_rows = _units.load_rows(workspace_note, user_id)
@@ -1737,7 +1742,7 @@ async def _stream_loop(
                            "reason": "the guide's writer writes its chapters"})
                 continue
 
-            if workspace_note and note_turn is not None and tool == "brain.create_note" \
+            if note_turn is not None and tool == "brain.create_note" \
                     and not _NEW_NOTE.search(user_text or ""):
                 _answer(slot, "Denied: the student did not ask for another note. What they ask for goes "
                               "in the OPEN note (note.insert; a study guide or worksheet: "
@@ -1746,8 +1751,8 @@ async def _stream_loop(
                            "reason": "it belongs in the open note, not in a new one"})
                 continue
 
-            if workspace_note and tool in _OPEN_NOTE_WRITES \
-                    and str(args.get("id") or args.get("note_id") or "") == workspace_note:
+            if (note_turn or workspace_note) and tool in _OPEN_NOTE_WRITES \
+                    and str(args.get("id") or args.get("note_id") or "") in (workspace_note, note_turn and note_turn.note_id):
                 # Written under the editor, the change would be lost to the next
                 # autosave — or would silently replace what the user is typing.
                 _answer(slot, "Denied: that note is open in the editor. Change it with the "

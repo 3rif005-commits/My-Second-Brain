@@ -507,7 +507,9 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
     };
     try {
       // The AI can't see the page: what it must know of the pictures, before it answers.
-      const open = opts.where ? noteOpsFor(opts.where.noteId) : undefined;
+      // The note open in an editor here: the workspace's, or the note page's own.
+      const editing = opts.where?.noteId ?? pageNoteId ?? null;
+      const open = editing ? noteOpsFor(editing) : undefined;
       if (open) await Promise.race([open.look().catch(() => {}), new Promise((r) => setTimeout(r, 2000))]);
       const res = await fetch("/api/agent", {
         method: "POST",
@@ -531,7 +533,10 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
                              // The open note as its editor holds it: what the chat's note.*
                              // tools address. Left out when the note isn't open here.
                              note_outline: open?.outline(),
-                             ...(open ? { note_ops_version: NOTE_OPS_VERSION, ...noteContext(open) } : {}) } : {}),
+                             ...(open ? { note_ops_version: NOTE_OPS_VERSION, ...noteContext(open) } : {}) }
+            // Outside the workspace the chat still edits the note open on the page.
+            : open && editing ? { current_note_id: editing, note_outline: open.outline(),
+                                  note_ops_version: NOTE_OPS_VERSION, ...noteContext(open) } : {}),
           ...(opts.job ? { job: opts.job.skill, focus: opts.job.focus } : {}),
         }),
       });

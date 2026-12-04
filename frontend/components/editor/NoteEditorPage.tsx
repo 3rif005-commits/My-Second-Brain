@@ -28,6 +28,7 @@ import { useLegacyInteractiveMigration } from "./useLegacyInteractiveMigration";
 import { useNotion } from "@/context/NotionContext";
 import { NotionChip } from "../notion/NotionChip";
 import type { BlockEditorHandle } from "./BlockEditor";
+import { useChatEdits } from "./useChatEdits";
 import { createNoteSaver, dropCopy, planRestore, readCopy, type SaveStatus } from "@/lib/unsavedCopy";
 import { usePublishNote } from "@/lib/plugins/usePublish";
 
@@ -96,6 +97,15 @@ export function NoteEditorPage({ note, collectionName }: NoteEditorPageProps) {
   const [restorePlan] = useState(() => planRestore(readCopy(note.id), note.content));
   const saverRef = useRef<ReturnType<typeof createNoteSaver> | null>(null);
   const dirtyRef = useRef(false);
+  // The chat edits this note like the workspace's (components/editor/useChatEdits.tsx).
+  const titleNow = useRef(note.title);
+  titleNow.current = title;
+  const chatApplying = useRef(false);
+  const chatTint = useChatEdits({
+    noteId: note.id, editorRef, applyingRef: chatApplying,
+    title: () => titleNow.current,
+    setTitle: (val) => { setTitle(val); titleNow.current = val; persistTitle(val); },
+  });
   const [ingestHtml, setIngestHtml] = useState<string | undefined>();
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
@@ -582,6 +592,7 @@ export function NoteEditorPage({ note, collectionName }: NoteEditorPageProps) {
             <EditorErrorBoundary
               onClear={() => handleSaveContent([], "").then(() => window.location.reload())}
             >
+              {chatTint}
               <BlockEditor
                 ref={editorRef}
                 noteId={note.id}
