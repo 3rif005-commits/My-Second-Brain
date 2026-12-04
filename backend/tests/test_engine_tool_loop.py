@@ -321,7 +321,8 @@ def test_a_change_claimed_in_other_words_is_still_a_claim():
     for said in ("The glossary bullets are now sorted alphabetically: **Alias**, **Cutoff**, **Gain**.", "Sorted the glossary.",
                  "All four titles are now blue.", "The quote is now an exam callout.", "The list is now in alphabetical order.",
                  "Les deux changements sont déjà faits : le premier titre est en vert.", "Le dernier tableau a été supprimé.",
-                 "All done:\n- **Table:** \"Glucose\" → \"G3P\", the column deleted.", "Step 2: changed to \"Reduction of 3-PGA\"."):
+                 "All done:\n- **Table:** \"Glucose\" → \"G3P\", the column deleted.", "Step 2: changed to \"Reduction of 3-PGA\".",
+                 "All four changes are undone — the note is back to how it was before that last batch."):
         assert engine.claims_action(said), said
     for said in ("The TLB is in the Paging section.", "A queue is sorted by arrival time.", "Nothing was changed: there is no such paragraph.",
                  "Data centers are now the biggest buyers."):

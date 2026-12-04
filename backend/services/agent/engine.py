@@ -143,6 +143,9 @@ CLAIM = re.compile(
     r"|\b(?:all|everything(?:'s|’s| is)?) (?:done|set|finished|updated|changed|in place)\b"
     rf"|\b(?:{_DONE_VERBS}) to [\"“'‘*]"
     r"|[\"”*] ?(?:→|->) ?[\"“*]"
+    # "All four changes are undone — the note is back to how it was" with no call (live 2026-12-04)
+    r"|\b(?:is|are|was|were) (?:now |all |both )?(?:undone|reverted|restored|taken back)\b"
+    r"|\bback to (?:how|what|the way) it (?:was|looked)\b"
     rf")|^\s*done\b|^\s*(?:{_DONE_VERBS}) (?:the|all|your|both|every|each|it|them)\b",
     re.I | re.M)
 
