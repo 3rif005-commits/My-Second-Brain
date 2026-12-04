@@ -29,7 +29,13 @@ export interface ChatEditsHost {
   applyingRef: React.MutableRefObject<boolean>;
   /** Called after each change the AI made (the page may mark the note as edited). */
   onChanged?: () => void;
+  /** New blocks from a page written from sources, with the html they came from: the page may link
+   *  their sections to the sources (the workspace does; a page without sources need not). */
+  onSourced?: (blocks: AnyBlock[], html: string, sourceIds: string[]) => void;
 }
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type AnyBlock = any;
 
 const outlineOf = (ed: BlockEditorHandle | null) => noteOutline(ed?.getDocument() ?? []);
 
@@ -100,6 +106,11 @@ export function useChatEdits(host: ChatEditsHost): React.ReactNode {
           r = await runner().apply(op);
           if (r.ok && op.action !== "read") {
             h().onChanged?.();
+            if (op.html && op.source_ids?.length && op.html.includes("data-anchor") && r.landed?.length) {
+              const ed = editor();
+              const blocks = r.landed.map((id) => ed?.getDocument().find((b: AnyBlock) => b.id === id)).filter(Boolean);
+              h().onSourced?.(blocks, op.html, op.source_ids);
+            }
             for (const id of r.ids ?? []) announce(id, runner().change(id)?.undone ? "undone" : "applied");
             tinted();
             if (r.landed?.[0]) editor()?.scrollToBlock(r.landed[0]);

@@ -422,3 +422,14 @@ def test_a_skill_name_with_a_slip_is_still_found():
     for name in ("define-terms", "Define Terms", "define_terms", "/define-terms"):
         assert reg.get(name) is not None and reg.get(name).name == "define-terms"
     assert reg.get("no-such-skill") is None
+
+
+def test_a_jobs_page_goes_into_the_open_note_as_one_change():
+    import asyncio
+    from services.agent import engine
+    from services.agent.note_tools import NoteTurn
+    t = NoteTurn("n1", [{"id": "000000a1", "type": "paragraph", "text": "mine", "depth": 0}], acks=True, version=2)
+    out = asyncio.run(engine._place_job({"html": "<h2>Flashcards</h2><p>Q: what? A: that.</p>"}, t, "u1", "call1"))
+    assert out["op"]["action"] == "insert" and out["op"]["after"] == "end"
+    assert out["event"]["type"] == "note_op" and out["event"]["id"] == "call1"
+    assert asyncio.run(engine._place_job({"html": ""}, t, "u1", "call2")) is None

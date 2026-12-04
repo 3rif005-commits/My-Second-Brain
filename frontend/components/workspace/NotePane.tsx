@@ -618,6 +618,11 @@ export function NotePane({
     setTitle: (val) => { setTitle(val); titleRef.current = val; saveTitle(val); },
     // A later Insert appends, never replaces what the chat changed.
     onChanged: () => { userEditedRef.current = true; },
+    // A skill's page put in by the chat: its sections link to their sources, as an applied draft's do.
+    onSourced: (blocks, html, sourceIds) => {
+      pendingRef.current = { anchors: readDraftAnchors(html), sourceIds };
+      registerAnchors(blocks, "append");
+    },
   });
 
   const handleBlocksApplied = useCallback((blocks: AnyBlock[]) => {

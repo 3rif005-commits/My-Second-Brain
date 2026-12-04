@@ -25,6 +25,8 @@ export interface PanelJob {
   applied?: { noteId: string; title: string };
   /** What Undo said, when it could not undo. */
   undoNote?: string;
+  /** The chat put it into the open note as this change (its note_op id): Undo undoes that. */
+  placedOp?: string;
   /** A units result put itself into its note once (decision 1, 2026-11-24). */
   autoApplied?: boolean;
 }

@@ -679,7 +679,10 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
               noteId: opts.where.noteId, noteTitle: opts.where.title };
             setItems((prev) => insertBefore(prev, assistantId, { kind: "job", id: pickedCard!, job: picked }));
           } else if (ev.type === "result" && (card || pickedCard)) {
-            patchJob((card ?? pickedCard)!, (j) => ({ ...j, result: ev as unknown as JobResult }));
+            // Put into the open note by the chat (one change, undone like any other).
+            const placed = ev.placed as string | undefined;
+            patchJob((card ?? pickedCard)!, (j) => ({ ...j, result: ev as unknown as JobResult,
+              ...(placed ? { applied: { noteId: j.noteId, title: j.noteTitle }, placedOp: placed } : {}) }));
           } else if (ev.type === "job_error" && pickedCard) {
             patchJob(pickedCard, (j) => (j.result ? j : { ...j, error: ev.content as string }));
           } else if ((ev.type === "job_error" || ev.type === "error") && card) {
@@ -937,7 +940,10 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
 
   /** Put a job's result in a note, and keep what the AI wrote so "Learn from
    *  my edits" can compare it later (E12). Live and background results share it. */
-  async function putResultInNote(job: PanelJob, noteId: string) {
+  // A background job's result put into a note by the editing layer: its change, for Undo.
+  const placedIn = useRef(new Map<string, string | undefined>());
+
+  async function putResultInNote(job: PanelJob, noteId: string): Promise<string | undefined> {
     if (!job.result) return;
     const own = noteId === job.noteId;
     // Page anchors point at the job note's sources; elsewhere they would
@@ -945,6 +951,21 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
     const units = job.result.kind === "units";
     // A second map that found nothing new has nothing to put in the note.
     if (units && !job.result.html) return;
+    // One editing layer: a page goes into the open note as one change of the chat's, with its undo.
+    // A plan (worksheet map, guide chapters) keeps its own writer.
+    const open = !units ? noteOpsFor(noteId) : undefined;
+    if (open) {
+      const id = `job-${uid()}`;
+      const r = await open.apply({ id, note_id: noteId, action: "insert", after: "end", html: job.result.html,
+        summary: `Add ${job.title}`, ...(own ? { source_ids: job.result.source_ids } : {}) } as NoteOp);
+      if (r.ok) {
+        void fetch(`/api/ws/notes/${noteId}/ai-outputs`, {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ skill: job.skill, html: job.result.html }),
+        }).catch(() => {});
+        return id;
+      }
+    }
     await deliver({ noteId, html: job.result.html, mode: "replace",
       sourceIds: own ? job.result.source_ids : [], units, before: job.result.before });
     // A worksheet's skeleton is a list, not writing to learn a style from.
@@ -960,8 +981,8 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
     if (!job.result) return;
     const own = noteId === job.noteId;
     const title = own ? job.noteTitle : (await readNote(noteId)).title;
-    await putResultInNote(job, noteId);
-    patchJob(cardId, (j) => ({ ...j, applied: { noteId, title }, undoNote: undefined }));
+    const placedOp = await putResultInNote(job, noteId);
+    patchJob(cardId, (j) => ({ ...j, applied: { noteId, title }, undoNote: undefined, placedOp }));
   }
 
   // A worksheet's map goes into its note as soon as it is ready (decision 1,
@@ -981,6 +1002,12 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
 
   async function undoJob(cardId: string, job: PanelJob) {
     if (!job.applied) return;
+    if (job.placedOp) {
+      const h = noteOpsFor(job.applied.noteId);
+      if (h) { h.undo(job.placedOp); patchJob(cardId, (j) => ({ ...j, applied: undefined, placedOp: undefined })); }
+      else patchJob(cardId, (j) => ({ ...j, undoNote: "Open the note to undo it there (Ctrl+Z)." }));
+      return;
+    }
     const out = await undoDraft(job.applied.noteId);
     patchJob(cardId, (j) => out === "undone"
       ? { ...j, applied: undefined, undoNote: undefined }
@@ -1188,8 +1215,15 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
             inWorkspace={!!workspace}
             refreshKey={bgRefresh}
             seed={seedJob}
-            onApply={putResultInNote}
-            onUndo={(noteId) => undoDraft(noteId)}
+            onApply={async (j, noteId) => { placedIn.current.set(noteId, await putResultInNote(j, noteId)); }}
+            onUndo={async (noteId) => {
+              // Put in by the chat's editing layer: undone there; an older draft: as before.
+              const op = placedIn.current.get(noteId);
+              const h = op ? noteOpsFor(noteId) : undefined;
+              placedIn.current.delete(noteId);
+              if (op && h) { h.undo(op); return "undone"; }
+              return undoDraft(noteId);
+            }}
             onOpen={(href) => router.push(href)}
             onAgain={(j) => {
               void queueJob({ noteId: j.note_id ?? pageNoteId, skill: j.skill, focus: j.focus, runAfter: null })

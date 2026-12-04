@@ -1724,6 +1724,25 @@ async def _stream_loop(
                         planned_now = True
                     may_change = True
                     _answer(slot, units_job_reply(result, can_solve=worksheet_turn is not None))
+                elif note_turn is not None and note_turn.acks and note_turn.note_id == workspace_note \
+                        and result.get("html"):
+                    # One editing layer (docs/plans/2026-12-04-one-editing-layer.md): a job's page
+                    # goes into the open note as one change, undone like any other, not a card.
+                    placed = await _place_job(result, note_turn, user_id, slot["id"])
+                    if placed is not None:
+                        yield _ev(placed["event"])
+                        ans = await _answer_of(placed["ticket"], OP_WAIT)
+                        if ans is not None and ans.get("ok"):
+                            note_tools.applied(placed["op"], ans, note_turn)
+                            _answer(slot, f"Done: it is in the note now, at the end ({summarize_result(result)}), "
+                                          "as one change the student can undo. Do not repeat its content; say in "
+                                          "one sentence what was added.")
+                            record.did(slot["id"], tool, f"ran {result.get('title') or name}: {placed['op']['summary']}")
+                            yield _ev({"type": "result", **result, "placed": slot["id"]})
+                            continue
+                    _answer(slot, f"Done — shown to the user as a card ({summarize_result(result)}). "
+                                  "Do not repeat its content; say in one sentence that it is "
+                                  "ready to insert into the note.")
                 else:
                     _answer(slot, f"Done — shown to the user as a card ({summarize_result(result)}). "
                                   "Do not repeat its content; say in one sentence that it is "
@@ -2164,6 +2183,22 @@ _NEW_NOTE = re.compile(
     r"|\b(?:create|make|open|add|start)\b.{0,16}\b(?:a|one|the)?\s*(?:note|page)\b"
     r"|\bnotes?\b.{0,12}\b(?:called|named|titled)\b"
     r"|\b(?:nouvelle|autre)\b.{0,16}\b(?:note|page)\b", re.I)
+
+
+async def _place_job(result: dict, note_turn: "note_tools.NoteTurn", user_id: str, slot_id: str) -> dict | None:
+    """A job's whole page, put at the end of the open note by the page (one change, with undo).
+    None when it cannot be made into a change (the card is shown instead)."""
+    try:
+        _, op = note_tools.execute("note.insert", {"html": result["html"], "after": "end"}, note_turn, None)
+    except note_tools.NoteOpError:
+        return None
+    if not op:
+        return None
+    if result.get("source_ids"):
+        op["source_ids"] = list(result["source_ids"])      # its sections' links to the sources
+    ticket = client_calls.open_call(user_id)
+    event = {"type": "note_op", "id": slot_id, "ack": ticket, **op}
+    return {"op": op, "event": event, "ticket": ticket}
 
 
 #: Where a skill's result goes in the open note, said as the note tools do it. A skill

@@ -44,6 +44,8 @@ export interface NoteOp {
   /** move: put in this order ("a-z", "z-a", "reverse"), in the places they have. */
   sort?: string;                   // move: leave the blocks where they are too
   html?: string;
+  /** The sources a skill's page was written from: `data-anchor` on its sections points into this list. */
+  source_ids?: string[];
   set?: Record<string, unknown>;    // format (lib/noteFormat.ts)
   text?: Record<string, unknown>;   // text (lib/noteText.ts)
   table?: Record<string, unknown>;  // table (lib/noteTable.ts)
