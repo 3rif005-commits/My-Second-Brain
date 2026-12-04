@@ -14,6 +14,12 @@
 | 3 | **A real circuit block** (`docs/CIRCUIT_SCHEMATIC_BLOCK.md`): circuits as netlists the AI writes and a library draws (and can simulate and check). App-wide: worksheets, study guides, source capture, the editor. Today circuits are Mermaid gate diagrams | user asked to document it as a big feature (2026-11-24) |
 | 4 | Editor AI: one Revert (after Simplify) left stray letters in the paragraph ("foronr"); two later Simplify/Fix-spelling reverts restored the text exactly. Watch for it; if it recurs, check xl-ai's revert with large rewrites | couldn't reproduce |
 
+**The chat edits any part of a note, first try (2026-12-03/04, `docs/plans/2026-12-03-agent-note-editing.md`, deployed f65e633b):**
+new note tools (format, text, table, move, wrap, insert, replace, delete, undo, page) that change blocks in place and many at once.
+Live on the deployed site with Qwen/Qwen3.8-27B only (no Claude credit): 166 requests in 4 rounds, every miss fixed in the app and re-run;
+last re-run 9/9 right first try, ~10-18 s each. The server's own Claude key no longer steps in when Qwen fails (CLAUDE_FALLBACK=false).
+Not yet: note tools on the plain note page (/brain/[id]).
+
 **The chat agent made reliable (2026-12-02, `docs/AGENT_RELIABILITY_DIAGNOSIS.md`, commits 7b2cd74e to 62ca5944, deployed and live-checked):**
 everything happens in the chat; the note's Write / Validate / Solve buttons are gone, next steps are chips under the reply.
 The page answers every change, so the AI knows what really happened; failures are said in the reply with Try again; long work
