@@ -902,6 +902,14 @@ def execute(tool: str, args: dict, turn: NoteTurn, worksheet: Any = None) -> tup
             # "All the paragraphs gray" as ids ["all"], type paragraph: every title and table flattened (Qwen 2026-12-03).
             raise NoteOpError(f"That would turn every block of the note ({len(ids)}, titles and tables too) into {s['type']}. "
                               f"To choose the {s['type']}s: ids [\"all {s['type']}s\"], and no `type`. To really change them, name the kinds.")
+        if s.get("type") in ("callout", "quote") and len(ids) > 1:
+            heads = [i for i in ids if turn.outline[turn.index(i)].get("type") == "heading"]
+            under = {str(turn.outline[k]["id"]) for h in heads for k in _span(turn, h)[1:]}
+            if heads and under & set(ids):
+                # "The Security paragraph into a warning callout" took its title along: two boxes,
+                # the title in one (live 2026-12-04).
+                raise NoteOpError(f"Each block would become its own {s['type']}, the title {turn.label(heads[0])} too. Only its text: "
+                                  f"leave the title out of ids. The title and its text in ONE box: note.wrap, in callout.")
         _list_of_title(turn, args, ids, s)
         op = {"action": "format", "ids": ids, "set": s}
         if _bool(args.get("section")):

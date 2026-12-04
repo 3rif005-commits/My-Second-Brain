@@ -423,3 +423,10 @@ def test_a_list_asked_sorted_is_sorted_by_the_app_not_by_hand():
         run("note.move", t, ids=["000000b3"], place="before", of="000000b2")
     assert run("note.move", t, ids=["000000b2"], sort="a-z")["sort"] == "a-z"
     assert run("note.move", turn(), ids=["000000b3"], place="before", of="000000b2")["action"] == "move"
+
+
+def test_a_title_and_its_text_are_not_made_two_callouts():
+    with pytest.raises(NoteOpError, match="note.wrap"):
+        run("note.format", ids=["000000a3", "000000a4"], type="callout", callout="CAUTION")
+    assert run("note.format", ids=["000000a4"], type="callout", callout="CAUTION")["set"]["type"] == "callout"
+    assert run("note.format", ids=["000000a2", "000000a4"], type="quote")["action"] == "format"
