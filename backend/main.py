@@ -58,7 +58,11 @@ async def lifespan(app: FastAPI):
     await close_pool()
 
 
-app = FastAPI(title="Second Brain API", version="0.2.0", redirect_slashes=False, lifespan=lifespan)
+# FastAPI's own OpenTelemetry is off: nothing here reads it, and on Render (2026-12-04) it
+# crashed every request, /health included ("get_logger() takes 1 positional argument"),
+# so two deploys timed out. Older FastAPI ignores the setting.
+app = FastAPI(title="Second Brain API", version="0.2.0", redirect_slashes=False, lifespan=lifespan,
+              telemetry={"tracing": False, "metrics": False, "logs": False})
 
 app.add_middleware(
     CORSMiddleware,
