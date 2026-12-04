@@ -38,11 +38,14 @@ function named(ref: Ref, labels: string[], head: number, what: "row" | "column")
   const word = String(ref).trim();
   const low = clean(word);
   const list = `${what === "row" ? "Rows" : "Columns"}: ${labels.map((l, i) => `${head && i === 0 && what === "row" ? "header" : i + 1 - (what === "row" ? head : 0)} “${l.slice(0, 40)}”`).join(", ")}`;
-  if (what === "row" && head && (low === "header" || low === "0")) return 0;
+  if (what === "row" && head && low === "0") return 0;
   if (low === "last" || low === "-1") return labels.length - 1;
   if (low === "first") return what === "row" ? head : 0;
   const exact = labels.map((l, i) => [clean(l), i] as const).filter(([l]) => l === low);
   if (exact.length === 1) return exact[0][1];
+  // "The header row" is the top row, marked as a header or not (a cell called so wins, above):
+  // refused, the AI coloured the whole table instead (live 2026-12-04).
+  if (what === "row" && /^(?:the )?(?:header|heading|top|title)s?(?: row| line)?$/.test(low)) return 0;
   const n = /^#?\d+$/.test(low) ? Number(low.replace("#", "")) : NaN;
   if (!Number.isNaN(n) && !exact.length) {
     const i = what === "row" ? n - 1 + head : n - 1;
