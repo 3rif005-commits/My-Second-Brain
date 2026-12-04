@@ -450,6 +450,10 @@ def _place(turn: NoteTurn, where: dict) -> str:
     return f"{side} the {turn.label(bid)}"
 
 
+#: The student asked for an order the app can make itself.
+_SORT_ASKED = re.compile(r"\b(?:sort|alphabetic|a ?- ?z|z ?- ?a|trie|trier|ordre alphab)", re.I)
+
+
 def _these(turn: NoteTurn, ids: list[str]) -> str:
     """“the heading “Memory””, “4 headings”, “6 blocks”."""
     if len(ids) == 1:
@@ -1030,6 +1034,12 @@ def execute(tool: str, args: dict, turn: NoteTurn, worksheet: Any = None) -> tup
                 ids = _list_at(turn, ids[0])
             return f"{'reverse' if sort == 'reverse' else 'sort'} {_these(turn, ids)}" + (" from Z to A" if sort == "z-a" else ""), \
                 {"action": "move", "ids": ids, "sort": sort, **({"section": True} if _section(turn, args, ids, "move") else {})}
+        lists = ("bulletListItem", "numberedListItem", "checkListItem", "toggleListItem")
+        if (not copy and _SORT_ASKED.search(turn.asked or "")
+                and all(turn.outline[turn.index(i)].get("type") in lists for i in ids)):
+            # Sorted by hand, one move at a time, the order came out wrong (live 2026-12-04).
+            raise NoteOpError("To sort a list, give its items (or one of them) with sort: \"a-z\" (or \"z-a\"): "
+                              "the app puts them in order. No place.")
         where = _where(turn, args, need=False)
         section = _section(turn, args, ids, "copy" if copy else "move")
         if not where and not copy and len(ids) < 2:

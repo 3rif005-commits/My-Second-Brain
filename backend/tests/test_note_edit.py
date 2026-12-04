@@ -415,3 +415,11 @@ def test_a_section_put_in_a_toggle_folds_under_its_own_heading():
         assert op["action"] == "format" and op["set"] == {"toggle": True} and short(op) == ["a1"]
     assert run("note.wrap", ids=["000000a2", "000000a4"], **{"in": "toggle"})["action"] == "wrap"
     assert run("note.wrap", ids=["000000a1"], title="More", section=True, **{"in": "toggle"})["action"] == "wrap"
+
+
+def test_a_list_asked_sorted_is_sorted_by_the_app_not_by_hand():
+    t = turn(asked="sort the list alphabetically")
+    with pytest.raises(NoteOpError, match="sort"):
+        run("note.move", t, ids=["000000b3"], place="before", of="000000b2")
+    assert run("note.move", t, ids=["000000b2"], sort="a-z")["sort"] == "a-z"
+    assert run("note.move", turn(), ids=["000000b3"], place="before", of="000000b2")["action"] == "move"
