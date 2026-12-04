@@ -25,7 +25,8 @@ in the editor's AI menu runs in the chat. New skill key-takeaways (SKILL.md only
 via chat + "undo that" live-checked. A failed search is a quiet line (29fd9a5f, 0e9a19a8).
 2026-12-04 evening: Render deploys were timing out because FastAPI's built-in telemetry crashed /health; turned off (e9f2d26e).
 Harder edits round (tables, moves, toggles, callouts, multi-step, selective undo) with Qwen: 6 tests, 6 bugs found and fixed
-(results table in the plan file). Rough edges left: Qwen sometimes shows a thinking line with a block id; "header row" can be read as "headings".
+(results table in the plan file). Round 2 (sort, merge/split, nesting, code, formula, link, columns, duplicate, undo all):
+5 tests, 6 more fixes, every re-run right; asked to undo, the chat now must use note.undo before anything else.
 
 **The chat agent made reliable (2026-12-02, `docs/AGENT_RELIABILITY_DIAGNOSIS.md`, commits 7b2cd74e to 62ca5944, deployed and live-checked):**
 everything happens in the chat; the note's Write / Validate / Solve buttons are gone, next steps are chips under the reply.

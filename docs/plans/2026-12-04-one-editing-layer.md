@@ -63,3 +63,15 @@ empty (fdcb49d9); every numbered list showed "." on open (BlockNote 0.48 bug, fd
 
 Still rough: Qwen sometimes writes a thinking line with a block id in the reply ("The table is [a0a48e0a]…");
 "header row" can also be read as "headings".
+
+## Round 2, live 2026-12-04 night (Qwen, a 40-block note)
+
+| Test | Asked in one message | Result |
+|---|---|---|
+| A | sort a list + merge 2 paragraphs + split one + nest 3 bullets under a new one | 3/4; the sort was done by hand, wrong order → fixed (7874141f), re-run right |
+| B | line → Python code block + line → formula + a link + 2 paragraphs in columns | 4/4; the formula's words became italic letters → fixed (555fc557) |
+| C | duplicate a section and rename the copy + every bullet green + divider | all done first try |
+| D | "undo everything you just did" | 1st: claimed, nothing done → fixed (682b16aa); 2nd: undone by hand, a heading lost → fixed (53f0ecb2); 3rd: one note.undo, all back |
+| E | bold + move to the top of a list + make a sub-item + paragraph → red callout | the heading was boxed too → fixed (358d68f2); re-run: all right |
+
+Also fixed: notes to itself with block ids in the reply are taken back; "header row" is not the headings (945e37f8).
