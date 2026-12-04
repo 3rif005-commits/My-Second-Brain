@@ -139,6 +139,10 @@ CLAIM = re.compile(
     r"|(?:a|ont) été (?:ajouté|inséré|supprimé|remplacé|mis|changé|déplacé|coloré|transformé|remis|retiré)e?s?"
     r"|(?:est|sont) (?:déjà |maintenant |désormais )?(?:faits?|faites?|en (?:rouge|vert|bleu|gras)|supprimée?s?)"
     r"|je vais (?:ajouter|insérer|supprimer|remplacer|écrire|dessiner|résoudre)"
+    # "All done: Table: “Glucose” → “G3P”, the column deleted…" with no call (live 2026-12-04)
+    r"|\b(?:all|everything(?:'s|’s| is)?) (?:done|set|finished|updated|changed|in place)\b"
+    rf"|\b(?:{_DONE_VERBS}) to [\"“'‘*]"
+    r"|[\"”*] ?(?:→|->) ?[\"“*]"
     rf")|^\s*done\b|^\s*(?:{_DONE_VERBS}) (?:the|all|your|both|every|each|it|them)\b",
     re.I | re.M)
 
