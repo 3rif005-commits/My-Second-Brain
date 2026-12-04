@@ -33,8 +33,11 @@ change list. A new skill is only a SKILL.md: its instructions, and where its res
 |---|---|
 | 1 | done (8ebee3f3): `components/editor/useChatEdits.tsx` is used by the workspace pane and the plain note page; the backend offers the note tools whenever a note is open (current_note_id + note_outline), on any surface. Live 2026-12-04 on /brain/[id] with Qwen: "make the Memory title red and delete the quote" → both done |
 | 2 | done (0c1297d8, aa4255a9): `NOTE_PLACES` in engine.py turns a skill's `output` (insert_below, insert_at_cursor, rewrite_selection) into an editing instruction; such skills are listed and loadable whenever a note is open; skill names forgive slips. With a note open, skills come from the list, never guessed from words (59c86533). **Live check pending**: AI Grid was down (connect refused) during the test |
-| 3 | not started: whole-note jobs (`draft_note`) still arrive as a card; the editor's selection menu still uses BlockNote's own AI |
-| 4 | not started: a new SKILL.md used from the chat on both pages, checked live |
+| 3 | done. Whole-page skills (45809d43): run from the chat with a note open, or inserted from their card while the note is open, their page is ONE insert of the editing layer (change list, tint, Undo); `source_ids` ride on the op so the workspace still links sections to their sources. Plans (worksheet map, study-guide chapters) keep their own writers. Editor AI menu (ae74f764's parent): a skill clicked there is asked for in the chat (`skillRequest`), which loads it and edits with the note tools. BlockNote's own items (Improve writing, Fix spelling, Translate, Simplify) still use xl-ai |
+| 4 | done (ae74f764): `backend/skills/key-takeaways/SKILL.md`, no code. Live 2026-12-04 on /brain/[id] with Qwen: selected a paragraph → AI menu showed "Key takeaways" → click → chat loaded the skill, added a TIP box "Key takeaways" (4 bullets, key words bold) right below, paragraph untouched |
+
+Not checked live yet: a whole-page skill put in by the chat (no test note with sources); "undo that" after a skill
+(blocked: Cloudflare in front of Render answered 429 "Just a moment…" to the chat after many test requests).
 
 ## Seen live, not ours
 
