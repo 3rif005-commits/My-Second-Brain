@@ -796,7 +796,7 @@ async def _routed_turn(request: AgentRequest, user_id: str,
     system_prompt = _build_system_prompt(
         skill_bodies=[],
         knowledge_xml="",
-        skill_index=(_skill_catalogue(skill_registry, bool(workspace_note)) if by_index else ""),
+        skill_index=(_skill_catalogue(skill_registry, bool(workspace_note), note_turn is not None) if by_index else ""),
     )
     system_prompt += "\n\n" + TURN_CONTEXT_NOTICE + "\n\n" + UNTRUSTED_NOTICE
     if workspace_note:
@@ -1609,10 +1609,11 @@ async def _stream_loop(
                 # note's own jobs may be read (live 2026-12-02: study-guide was refused here,
                 # so the chapter was written in another skill's format).
                 if skill is not None and skill.surfaces and "chat" not in skill.surfaces \
-                        and not (workspace_note and "workspace" in skill.surfaces):
+                        and not (workspace_note and "workspace" in skill.surfaces) \
+                        and not (note_turn is not None and skill.output in NOTE_PLACES):
                     skill = None
                 if skill is None:
-                    available = (_skill_catalogue(skill_registry, bool(workspace_note))
+                    available = (_skill_catalogue(skill_registry, bool(workspace_note), note_turn is not None)
                                  if skill_registry else "")
                     _answer(slot, f"No skill by that name. Available:\n{available}")
                     yield _ev({"type": "tool_denied", "id": slot["id"],
@@ -1630,7 +1631,8 @@ async def _stream_loop(
                     # only instruct. Narrowing would mean re-sending the tool
                     # definitions, which invalidates the prompt cache for the
                     # rest of the turn — a worse trade than it sounds.
-                    job_note = ("" if not (workspace_note and skill.output) else
+                    job_note = (_placed(skill.output, note_turn) if skill.output in NOTE_PLACES and note_turn is not None
+                                else "" if not (workspace_note and skill.output) else
                                 "\n\n---\n[The app:] These are this job's instructions for writing a "
                                 "whole page. Follow their FORMAT when you change the note by hand. To "
                                 "write a whole chapter or exercise use guide.write / worksheet.solve, "
@@ -2164,10 +2166,42 @@ _NEW_NOTE = re.compile(
     r"|\b(?:nouvelle|autre)\b.{0,16}\b(?:note|page)\b", re.I)
 
 
-def _skill_catalogue(registry: SkillRegistry, in_workspace: bool) -> str:
-    """The skills the chat may load: its own, and beside a note the note's jobs (their
-    format is what a hand-made change must follow)."""
+#: Where a skill's result goes in the open note, said as the note tools do it. A skill
+#: only names its `output`; the chat edits the note the same way whatever the skill,
+#: so a new SKILL.md needs no code (docs/plans/2026-12-04-one-editing-layer.md).
+NOTE_PLACES = {
+    "insert_below": "Put the result in the open note right AFTER the part they selected or named, with "
+                    "note.insert. Do not change their own text.",
+    "insert_at_cursor": "Put the result in the open note where they are (the selection, or the part they "
+                        "named), with note.insert. Do not change their own text.",
+    "rewrite_selection": "Change ONLY the part they selected or named, in place: note.text (texts: each "
+                         "block's whole new text) or note.format. Add and delete nothing else.",
+}
+
+
+def _placed(output: str | None, note_turn: "note_tools.NoteTurn | None") -> str:
+    """The app's line after a skill's instructions: where its result goes in the open note."""
+    where = NOTE_PLACES.get(output or "")
+    if not where or note_turn is None:
+        return ""
+    sel = note_turn.selection or {}
+    picked = [str(i) for i in sel.get("ids") or [] if str(i) in note_turn.ids()]
+    told = (" They selected: ids [\"selection\"] (see <selection>)." if picked
+            else " Nothing is selected: use the part their message names; if it names none, ask which part.")
+    return f"\n\n---\n[The app:] {where}{told}"
+
+
+def _skill_catalogue(registry: SkillRegistry, in_workspace: bool, note_open: bool = False) -> str:
+    """The skills the chat may load: its own, beside a note the note's jobs (their
+    format is what a hand-made change must follow), and with a note open the skills
+    that change part of a note (the selection menu's), done with the note tools."""
     out = registry.index("chat")
+    if note_open:
+        own = {s.name for s in registry.for_surface("chat")}
+        parts = [s for s in registry.all() if s.output in NOTE_PLACES and s.name not in own]
+        if parts:
+            out += "\n" + "\n".join(f"- {s.name}: {s.description} (changes the open note: load it, then edit)"
+                                    for s in sorted(parts, key=lambda s: s.name))
     if in_workspace:
         own = {s.name for s in registry.for_surface("chat")}
         jobs = [s for s in registry.for_surface("workspace") if s.output and s.name not in own]

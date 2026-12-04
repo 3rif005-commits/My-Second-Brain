@@ -394,3 +394,23 @@ async def test_a_turn_stops_when_its_budget_is_spent(monkeypatch):
     assert "$0.40" in events[-1]["content"]              # what it spent
     assert "$0.10" in events[-1]["content"]              # and the ceiling
     assert spend.exceeded is True
+
+
+def test_a_skill_says_where_its_result_goes_and_the_chat_edits_there():
+    """Any skill with an output that changes part of a note works through the note tools: no code per skill."""
+    from services.agent import engine
+    from services.agent.note_tools import NoteTurn
+    t = NoteTurn("n1", [{"id": "000000a1", "type": "paragraph", "text": "x", "depth": 0}], acks=True, version=2,
+                 selection={"ids": ["000000a1"]})
+    assert "AFTER" in engine._placed("insert_below", t) and "selection" in engine._placed("insert_below", t)
+    t.selection = {}
+    assert "ask which part" in engine._placed("rewrite_selection", t)
+    assert engine._placed("draft_note", t) == "" and engine._placed("insert_below", None) == ""
+
+
+def test_a_selection_skill_is_listed_for_the_chat_when_a_note_is_open():
+    from services.agent import engine
+    from services.workspace.skill_run import registry
+    reg = registry()
+    assert "define-terms" not in engine._skill_catalogue(reg, False, False)
+    assert "define-terms" in engine._skill_catalogue(reg, False, True)
