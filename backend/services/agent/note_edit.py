@@ -894,6 +894,16 @@ def execute(tool: str, args: dict, turn: NoteTurn, worksheet: Any = None) -> tup
         ids = blocks(turn, args)
         return (f"read {_these(turn, ids)}" if refs[:1] != ["all"] else "read the note"), {"action": "read", "ids": ids}
 
+    if tool == "note.undo":
+        turn.undid = True
+    elif (not turn.undid and _UNDO.search(turn.asked or "")
+          and any(not c.get("undone") for c in turn.changes)):
+        # "Undo everything you just did": reversed by hand, change by change, a title came back
+        # as a paragraph and a sub-item stayed nested (live 2026-12-04). Undo first, then the rest.
+        raise NoteOpError("They asked to take changes back: note.undo does it exactly (no arguments = everything the "
+                          "last request changed; `change` = one of <your_changes>). Call it first. Never reverse a "
+                          "change by hand.")
+
     if tool == "note.format":
         ids = blocks(turn, args)
         s, said = _format_set(turn, args, ids)

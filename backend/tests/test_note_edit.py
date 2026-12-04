@@ -430,3 +430,12 @@ def test_a_title_and_its_text_are_not_made_two_callouts():
         run("note.format", ids=["000000a3", "000000a4"], type="callout", callout="CAUTION")
     assert run("note.format", ids=["000000a4"], type="callout", callout="CAUTION")["set"]["type"] == "callout"
     assert run("note.format", ids=["000000a2", "000000a4"], type="quote")["action"] == "format"
+
+
+def test_asked_to_undo_the_page_is_put_back_by_undo_not_by_hand():
+    t = turn(asked="undo everything you just did", changes=[{"id": "c1", "what": "NTFS bold", "undone": False}])
+    with pytest.raises(NoteOpError, match="note.undo"):
+        run("note.format", t, ids=["000000a1"], type="paragraph")
+    assert run("note.undo", t)["action"] == "undo"
+    assert run("note.format", t, ids=["000000a1"], text_color="red")["action"] == "format"   # after the undo: free
+    assert run("note.format", turn(asked="undo it"), ids=["000000a1"], text_color="red")   # nothing to undo here

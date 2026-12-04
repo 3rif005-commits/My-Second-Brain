@@ -83,6 +83,8 @@ class NoteTurn:
     pinned: dict[str, str] = field(default_factory=dict)
     #: Ids of blocks that were in the note earlier in this turn.
     was: set[str] = field(default_factory=set)
+    #: note.undo was called in this turn (asked to take back, it comes before any other change).
+    undid: bool = False
 
     def ids(self) -> list[str]:
         return [str(b.get("id")) for b in self.outline if b.get("id")]
