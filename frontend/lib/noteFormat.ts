@@ -52,6 +52,15 @@ const NAMES: Record<string, string> = { paragraph: "a paragraph", heading: "a he
   interactive: "a live block", columnList: "columns", database: "a database", button: "a button", checkpoint: "a source pill" };
 const name = (b: Block) => NAMES[b.type] ?? b.type;
 
+const MATH_FUNCS = new Set(["sin", "cos", "tan", "log", "ln", "exp", "max", "min", "lim", "sum", "det", "mod"]);
+/** A line written in words made a formula: its words stay words. Read as LaTeX, "waiting time" became
+ *  the italic letters w·a·i·t…, spaces gone (live 2026-12-04). Already LaTeX (a backslash): as it is. */
+export function wordsAsText(latex: string): string {
+  if (latex.includes("\\")) return latex;
+  return latex.replace(/[A-Za-z\u00C0-\u024F]{2,}(?:\s+[A-Za-z\u00C0-\u024F]{2,})*/g,
+    (m) => (MATH_FUNCS.has(m) ? `\\${m}` : `\\text{${m}}`));
+}
+
 const textOf = (b: Block): string => (b.type === "math" ? String(b.props?.latex ?? "")
   : toUnits(b.content).map((u) => u.s).join(""));
 
@@ -159,7 +168,7 @@ function change(doc: Block[], id: string, set: FormatSet): { doc: Block[]; ids: 
     if (b.type !== "codeBlock" && !/[=\\^_{}+/*<>]|\d\s*-/.test(latex) && (latex.match(/[A-Za-z\u00C0-\u024F]{3,}/g) ?? []).length >= 3) {
       throw new EditError("those are words, not a formula (a formula BOX is a callout: type callout, callout FORMULA)");
     }
-    return put([{ id: b.id, type: "math", props: { latex }, children: [] }, ...(b.children ?? [])]);
+    return put([{ id: b.id, type: "math", props: { latex: wordsAsText(latex) }, children: [] }, ...(b.children ?? [])]);
   }
   if (b.type === "codeBlock") {
     const lines = textOf(b).split("\n");
