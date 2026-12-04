@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi } from "vitest";
-import { selectionMenuItems, skillRequest, streamToolsFor, type SelectionSkill } from "./selectionSkills";
+import { CHAT_REQUESTS, chatPrompt, selectionMenuItems, skillRequest, streamToolsFor, type SelectionSkill } from "./selectionSkills";
 
 const SKILL: SelectionSkill = {
   name: "define-terms", description: "Define every term.",
@@ -88,5 +88,32 @@ describe("a skill clicked in the AI menu", () => {
   it("is asked for in the chat by name, with where its result goes", () => {
     expect(skillRequest({ name: "define-terms", output: "insert_below" })).toMatch(/define-terms skill.*below/);
     expect(skillRequest({ name: "tidy", output: "rewrite_selection" })).toMatch(/tidy skill.*in place/);
+  });
+});
+
+
+describe("BlockNote's own items", () => {
+  it("are asked for in the chat; prompt-only items and review buttons stay as they were", async () => {
+    const invokeAI = vi.fn();
+    const asked: string[] = [];
+    const on = (e: Event) => asked.push((e as CustomEvent).detail.text);
+    window.addEventListener("ask-chat", on);
+    const own = (_e: unknown, status: string) => status === "user-input"
+      ? [{ key: "improve_writing", title: "Improve Writing", onItemClick: vi.fn() },
+         { key: "translate", title: "Translate…", onItemClick: vi.fn() }]
+      : [{ key: "accept", title: "Accept", onItemClick: vi.fn() }];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const items = selectionMenuItems(editor(true, invokeAI), "user-input", [], own as any);
+    await items[0].onItemClick(() => {});
+    await items[1].onItemClick(() => {});          // "Translate…" only fills the prompt box
+    window.removeEventListener("ask-chat", on);
+    expect(asked).toEqual([CHAT_REQUESTS.improve_writing]);
+    expect(items[1].key).toBe("translate");
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    expect(selectionMenuItems(editor(true), "user-reviewing", [], own as any).map((i) => i.key)).toEqual(["accept"]);
+  });
+  it("what the student types goes to the chat", () => {
+    expect(chatPrompt(" make it a table ", true)).toBe("make it a table (the part I selected)");
+    expect(chatPrompt("write a haiku", false)).toBe("write a haiku");
   });
 });

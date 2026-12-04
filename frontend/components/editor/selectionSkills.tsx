@@ -97,6 +97,38 @@ function title(name: string) {
   return name.replace(/-/g, " ").replace(/^\w/, (c) => c.toUpperCase());
 }
 
+/** BlockNote's own menu items, said as requests to the chat: the chat makes the change with
+ *  its note tools, in its change list, with its Undo, on the model the student chose. An item
+ *  not listed here ("Translate…", "Write anything") only fills the prompt box, whose text
+ *  goes to the chat too (`chatPrompt`). */
+export const CHAT_REQUESTS: Record<string, string> = {
+  improve_writing: "Improve the writing of the part I selected. Change it in place; keep its meaning.",
+  fix_spelling: "Fix the spelling and grammar of the part I selected. Change it in place, nothing else.",
+  simplify: "Make the part I selected simpler to read. Change it in place; keep its meaning.",
+  continue_writing: "Continue writing from where my cursor is, in the same style.",
+  summarize: "Write a short summary of this note where my cursor is.",
+  action_items: "List the action items of this note where my cursor is, as a to-do list.",
+};
+
+/** What the student typed in the AI menu, as a message to the chat. */
+export function chatPrompt(typed: string, selected: boolean): string {
+  const t = typed.trim();
+  return selected ? `${t} (the part I selected)` : t;
+}
+
+function toChat(editor: AnyEditor, item: AIMenuSuggestionItem): AIMenuSuggestionItem {
+  const asked = CHAT_REQUESTS[item.key];
+  if (!asked) return item;
+  return {
+    ...item,
+    onItemClick: () => {
+      restoreSelection(editor);
+      editor.getExtension(AIExtension)?.closeAIMenu?.();
+      askChat(asked);
+    },
+  };
+}
+
 /** The AI menu's items: skills first when text is selected, then BlockNote's
  *  own. With no selection, or once a run is under way, the menu is exactly
  *  what it was — a skill never appears where it has nothing to act on. */
@@ -106,7 +138,9 @@ export function selectionMenuItems(
   skills: SelectionSkill[],
   defaults: (e: AnyEditor, s: Status) => AIMenuSuggestionItem[] = getDefaultAIMenuItems,
 ): AIMenuSuggestionItem[] {
-  const base = defaults(editor, status);
+  const own = defaults(editor, status);
+  // Only while asking: a run's review buttons (accept, revert…) stay BlockNote's.
+  const base = status === "user-input" ? own.map((i) => toChat(editor, i)) : own;
   if (status !== "user-input" || !editor.getSelection?.() || skills.length === 0) {
     return base;
   }
@@ -161,6 +195,13 @@ export function SkillAIMenu(props: React.ComponentProps<typeof AIMenu>) {
     <AIMenu
       {...props}
       items={(ed, status) => selectionMenuItems(ed, status, skills)}
+      onManualPromptSubmit={(typed) => {
+        if (!typed.trim()) return;
+        const selected = !!editor.getSelection?.();
+        restoreSelection(editor);
+        editor.getExtension(AIExtension)?.closeAIMenu?.();
+        askChat(chatPrompt(typed, selected));
+      }}
     />
   );
 }
