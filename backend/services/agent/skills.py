@@ -243,7 +243,11 @@ class SkillRegistry:
         return list(self._skills.keys())
 
     def get(self, name: str) -> "Skill | None":
-        return self._skills.get(name)
+        """By name; "Define Terms", "define_terms" or "/define-terms" find define-terms (a model's slips)."""
+        if name in self._skills:
+            return self._skills[name]
+        key = re.sub(r"[\s_]+", "-", str(name or "").strip().strip("/`'\"").lower())
+        return self._skills.get(key) or next((s for n, s in self._skills.items() if n.lower() == key), None)
 
     def all(self) -> list[Skill]:
         return list(self._skills.values())

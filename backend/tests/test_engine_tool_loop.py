@@ -414,3 +414,11 @@ def test_a_selection_skill_is_listed_for_the_chat_when_a_note_is_open():
     reg = registry()
     assert "define-terms" not in engine._skill_catalogue(reg, False, False)
     assert "define-terms" in engine._skill_catalogue(reg, False, True)
+
+
+def test_a_skill_name_with_a_slip_is_still_found():
+    from services.workspace.skill_run import registry
+    reg = registry()
+    for name in ("define-terms", "Define Terms", "define_terms", "/define-terms"):
+        assert reg.get(name) is not None and reg.get(name).name == "define-terms"
+    assert reg.get("no-such-skill") is None
