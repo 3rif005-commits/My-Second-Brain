@@ -22,7 +22,10 @@ last re-run 9/9 right first try, ~10-18 s each. The server's own Claude key no l
 (plain note page included, live-checked), and any skill whose `output` is insert_below / insert_at_cursor / rewrite_selection
 is run by the chat with the same note tools, no code per skill. Whole-page skills go in as one undoable change; a skill clicked
 in the editor's AI menu runs in the chat. New skill key-takeaways (SKILL.md only) live-checked from the AI menu with Qwen. Whole AI menu (Improve writing, Fix spelling, typed prompts…) now goes through the chat; flashcards
-via chat + "undo that" live-checked. A failed search is a quiet line (29fd9a5f, 0e9a19a8: not yet live on Render when checked).
+via chat + "undo that" live-checked. A failed search is a quiet line (29fd9a5f, 0e9a19a8).
+2026-12-04 evening: Render deploys were timing out because FastAPI's built-in telemetry crashed /health; turned off (e9f2d26e).
+Harder edits round (tables, moves, toggles, callouts, multi-step, selective undo) with Qwen: 6 tests, 6 bugs found and fixed
+(results table in the plan file). Rough edges left: Qwen sometimes shows a thinking line with a block id; "header row" can be read as "headings".
 
 **The chat agent made reliable (2026-12-02, `docs/AGENT_RELIABILITY_DIAGNOSIS.md`, commits 7b2cd74e to 62ca5944, deployed and live-checked):**
 everything happens in the chat; the note's Write / Validate / Solve buttons are gone, next steps are chips under the reply.

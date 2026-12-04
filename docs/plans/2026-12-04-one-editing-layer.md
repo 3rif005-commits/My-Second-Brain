@@ -45,3 +45,21 @@ only BlockNote's review buttons (accept/revert) remain for xl-ai runs, which not
 
 - Gemini's free embedding quota ran out for the day: every chat outside a workspace shows a red "retrieval
   failed: 429" box (the answer still comes). Worth turning into a quiet line.
+
+## Harder edits, live 2026-12-04 evening (Qwen, plain note page)
+
+| Test | Asked in one message | Result |
+|---|---|---|
+| 1 | add a table row + move a section + bullets → numbered | all done first try |
+| 2 | all headings blue + 2 words bold everywhere + rename + yellow paragraph | all done first try |
+| 3 | section into a toggle + warning callout after the table + delete a section + checklist at the end | all done; toggle repeated its title → fixed (5521023a) |
+| 4 | change a cell + delete a column + header row blue + rewrite list step 2 | 1st: "All done" with nothing done → claim check fixed (fa508cf9); 2nd: done, but "header" not a row → whole table blue → fixed (0655158d) |
+| 5 | "undo the table change only" | only that change undone |
+| 6 | sent right after a reload: "header row blue, nothing else" | header row only; also re-coloured the (already blue) headings |
+
+Fixed on the way: Render deploys timed out (FastAPI telemetry crashed /health, e9f2d26e); yellow highlight unreadable
+in dark mode; "bold in 15 blocks" when 2 words changed; a message sent while the editor loaded read the note as
+empty (fdcb49d9); every numbered list showed "." on open (BlockNote 0.48 bug, fdcb49d9).
+
+Still rough: Qwen sometimes writes a thinking line with a block id in the reply ("The table is [a0a48e0a]…");
+"header row" can also be read as "headings".
