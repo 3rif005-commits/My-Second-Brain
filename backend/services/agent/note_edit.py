@@ -976,7 +976,9 @@ def execute(tool: str, args: dict, turn: NoteTurn, worksheet: Any = None) -> tup
                 text["nth"] = int(args["nth"])
             except (TypeError, ValueError):
                 raise NoteOpError("nth is a number.") from None
-        where = "" if not ids else f" in {_these(turn, ids)}"
+        # Words looked for in (nearly) every block are looked for in the note: "bold in 15
+        # blocks" read as 15 changes when two words were bold (live 2026-12-04).
+        where = "" if not ids or (find_ is not None and len(ids) >= 0.8 * len(turn.outline)) else f" in {_these(turn, ids)}"
         if find_ is None and "replace" in text:
             what = f"{_these(turn, ids)} → “{text['replace'][:60]}”" + (f" ({', '.join(said)})" if said else "")
         elif find_ is not None and "replace" in text:
@@ -1063,6 +1065,14 @@ def execute(tool: str, args: dict, turn: NoteTurn, worksheet: Any = None) -> tup
             # A quote "made a box": not a quote in a box.
             return f"{_these(turn, ids)}: as a callout", {"action": "format", "ids": ids, "set": {
                 "type": "callout", **{k: w[k] for k in ("callout", "icon") if k in w}}}
+        if kind in ("toggle", "toggle_heading") and not w.get("title"):
+            b = turn.outline[turn.index(ids[0])]
+            whole = {str(turn.outline[k]["id"]) for k in _span(turn, ids[0])}
+            if b.get("type") == "heading" and not b.get("toggle") and set(ids) <= whole:
+                # A section put "in a toggle": its heading folds, the section inside. A toggle
+                # around it showed the title twice (live 2026-12-04, "Calvin cycle" in "Calvin cycle").
+                return f"{_these(turn, ids[:1])}: collapsible, its section inside", \
+                    {"action": "format", "ids": ids[:1], "set": {"toggle": True}}
         section = _section(turn, args, ids, "put it in with")
         names = {"callout": "a callout", "toggle": "a toggle", "toggle_heading": "a toggle heading", "columns": "columns"}
         return f"put {_these(turn, ids)} in {names[kind]}" + (f" “{w['title'][:40]}”" if w.get("title") else ""), \

@@ -251,6 +251,28 @@
   background-color: transparent;
 }
 
+/* A block's background colour comes from the app's palette (tokens.css), so it follows the
+ * theme. BlockNote paints it with its own light colours: in dark mode a yellow paragraph
+ * was a pale box with pale text, unreadable (seen 2026-12-04). */
+.bn-block:has(> .bn-block-content[data-background-color="gray"]:not([data-content-type="heading"])),
+[data-style-type="backgroundColor"][data-value="gray"] { background-color: var(--blk-gray-bg); }
+.bn-block:has(> .bn-block-content[data-background-color="brown"]:not([data-content-type="heading"])),
+[data-style-type="backgroundColor"][data-value="brown"] { background-color: var(--blk-brown-bg); }
+.bn-block:has(> .bn-block-content[data-background-color="orange"]:not([data-content-type="heading"])),
+[data-style-type="backgroundColor"][data-value="orange"] { background-color: var(--blk-orange-bg); }
+.bn-block:has(> .bn-block-content[data-background-color="yellow"]:not([data-content-type="heading"])),
+[data-style-type="backgroundColor"][data-value="yellow"] { background-color: var(--blk-yellow-bg); }
+.bn-block:has(> .bn-block-content[data-background-color="green"]:not([data-content-type="heading"])),
+[data-style-type="backgroundColor"][data-value="green"] { background-color: var(--blk-green-bg); }
+.bn-block:has(> .bn-block-content[data-background-color="blue"]:not([data-content-type="heading"])),
+[data-style-type="backgroundColor"][data-value="blue"] { background-color: var(--blk-blue-bg); }
+.bn-block:has(> .bn-block-content[data-background-color="purple"]:not([data-content-type="heading"])),
+[data-style-type="backgroundColor"][data-value="purple"] { background-color: var(--blk-purple-bg); }
+.bn-block:has(> .bn-block-content[data-background-color="pink"]:not([data-content-type="heading"])),
+[data-style-type="backgroundColor"][data-value="pink"] { background-color: var(--blk-pink-bg); }
+.bn-block:has(> .bn-block-content[data-background-color="red"]:not([data-content-type="heading"])),
+[data-style-type="backgroundColor"][data-value="red"] { background-color: var(--blk-red-bg); }
+
 /* Shown only on paper: a live block's saved picture stands in for its frame. */
 .print-only { display: none; }
 
