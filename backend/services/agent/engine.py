@@ -604,14 +604,14 @@ async def run_turn(
             from services.workspace.chat import workspace_chunks
             ws_chunks, ws_titles = workspace_chunks(request.query, workspace_note, user_id, session_notes)
         except Exception as e:
-            yield _ev({"type": "error", "content": f"retrieval failed: {e}"})
+            yield _ev(_search_failed(e))
     else:
         try:
             embedding = embed(request.query)
             notes = retrieve(embedding, user_id, query=request.query)
         except Exception as e:
             notes = []
-            yield _ev({"type": "error", "content": f"retrieval failed: {e}"})
+            yield _ev(_search_failed(e))
 
     # 2. Skill activation. Under "index" disclosure nothing is pasted in: the
     #    prompt carries the catalogue and the model asks for what it needs.
@@ -2199,6 +2199,15 @@ async def _place_job(result: dict, note_turn: "note_tools.NoteTurn", user_id: st
     ticket = client_calls.open_call(user_id)
     event = {"type": "note_op", "id": slot_id, "ack": ticket, **op}
     return {"op": op, "event": event, "ticket": ticket}
+
+
+def _search_failed(e: Exception) -> dict:
+    """A failed search is not a failed answer: one quiet line, not a red box with the
+    provider's whole error (live 2026-12-04: Google's free quota, on every message)."""
+    logger.warning("chat search failed: %s", str(e)[:300])
+    full = "429" in str(e) or "quota" in str(e).lower() or "RESOURCE_EXHAUSTED" in str(e)
+    why = "the search limit for today is reached" if full else "the search did not work"
+    return {"type": "status", "content": f"Answering without searching your notes ({why})."}
 
 
 #: Where a skill's result goes in the open note, said as the note tools do it. A skill

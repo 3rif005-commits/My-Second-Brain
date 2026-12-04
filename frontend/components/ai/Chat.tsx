@@ -36,6 +36,7 @@ import { offerDraft, stageDraft, undoDraft, type NoteDraft } from "@/lib/noteDra
 import { UNIT_ADDED_EVENT, UNIT_RUN_EVENT, UNIT_RUN_STATE, type UnitRunDetail, type UnitRunState } from "@/lib/units";
 import { sendAck } from "@/lib/chatAck";
 import type { ChatStep } from "@/lib/askChat";
+import { lostMessage, refusedMessage } from "@/lib/chatLost";
 import { noteOpsFor, NOTE_OP_EVENT, NOTE_OPS_VERSION, type NoteOpsHandle, type NoteOp, type NoteOpStateDetail } from "@/lib/noteOps";
 import { NoteOpsReview } from "./NoteOpsReview";
 import { turnReceipt, withReceipts, type HistoryMessage } from "@/lib/turnReceipt";
@@ -488,6 +489,9 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
     const said = (status?: string) => patchItem(assistantId, (it) => it.kind === "assistant" && it.status !== status
       ? { ...it, status } : it);
     /** The turn could not finish: told in the reply itself, never only below the list. */
+    // Changes this answer already put in the note (its review lines), for an honest "it stopped" line.
+    let made = 0;
+    const madeSoFar = () => made;
     const failed = (content: string) => {
       if (opts.job) setError(content);
       else patchItem(assistantId, (it) => it.kind === "assistant"
@@ -541,8 +545,10 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
         }),
       });
       if (!res.ok || !res.body) {
-        const j = await res.json().catch(() => ({}));
-        throw new Error(j.error ?? `Server ${res.status}`);
+        const body = await res.text().catch(() => "");
+        let j: { error?: string } = {};
+        try { j = JSON.parse(body); } catch { /* an HTML page (Cloudflare's check), not JSON */ }
+        throw new Error(j.error ?? refusedMessage(res.status, body.slice(0, 2000)));
       }
 
       const reader = res.body.getReader();
@@ -557,8 +563,7 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
         alive();
         const { done, value } = await reader.read();
         if (done) {
-          if (!finished && !opts.job) failed("The connection to the server was lost before "
-            + "the answer finished (it may have been restarting). Nothing more was done.");
+          if (!finished && !opts.job) failed(lostMessage(madeSoFar(), "cut"));
           break;
         }
         buf += decoder.decode(value, { stream: true });
@@ -653,6 +658,7 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
             // A change to the open note: applied in its editor, which answers the ticket.
             const op = ev as unknown as NoteOp;
             if (op.action !== "read" && op.action !== "undo") {
+              made += 1;
               const entry = { id: op.id, noteId: op.note_id, summary: op.summary, state: "applied" as const };
               patchItem(assistantId, (it) => it.kind === "assistant"
                 ? { ...it, noteOps: [...(it.noteOps ?? []), entry] } : it);
@@ -733,7 +739,7 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
     } catch (e) {
       carryOn = false;
       if (silent) {
-        failed("The server stopped answering. What is already in the note stays; nothing more was done.");
+        failed(lostMessage(madeSoFar(), "silent"));
       } else if (e instanceof DOMException && e.name === "AbortError") {
         patchItem(assistantId, (it) => it.kind === "assistant" && !it.failed ? { ...it, failed: "Stopped." } : it);
         return;

@@ -433,3 +433,10 @@ def test_a_jobs_page_goes_into_the_open_note_as_one_change():
     assert out["op"]["action"] == "insert" and out["op"]["after"] == "end"
     assert out["event"]["type"] == "note_op" and out["event"]["id"] == "call1"
     assert asyncio.run(engine._place_job({"html": ""}, t, "u1", "call2")) is None
+
+
+def test_a_failed_search_is_a_quiet_line_not_an_error():
+    from services.agent import engine
+    ev = engine._search_failed(RuntimeError("429 RESOURCE_EXHAUSTED. {'error': {'code': 429}}"))
+    assert ev["type"] == "status" and "limit" in ev["content"] and "{" not in ev["content"]
+    assert "did not work" in engine._search_failed(RuntimeError("timeout"))["content"]
