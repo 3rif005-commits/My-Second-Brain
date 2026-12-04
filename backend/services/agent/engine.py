@@ -621,7 +621,7 @@ async def run_turn(
     # about a lecture (seen live) — noise in the panel, tokens in the bill.
     # E7 measured index disclosure loading the right skill 5/5.
     by_index = settings.agent_skill_disclosure == "index" or (
-        request.surface == "workspace" and bool(request.current_note_id))
+        request.surface == "workspace" and bool(request.current_note_id)) or bool(open_note)
     # Only skills this surface may use: a workspace-only or selection-only skill
     # pasted into a chat turn is instructions for a job chat cannot do (E7
     # saw flashcards and note-author pasted into "delete my shopping list").
