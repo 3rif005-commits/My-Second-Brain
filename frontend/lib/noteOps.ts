@@ -197,6 +197,8 @@ export interface NoteContext {
 
 export interface NoteOpsHandle {
   outline: () => OutlineItem[];
+  /** False while the page's editor is still loading: its outline would read as an empty note. */
+  ready?: () => boolean;
   context?: () => NoteContext;
   /** Look at the note's pictures (cached), so the outline can say which show nothing. */
   look: () => Promise<void>;

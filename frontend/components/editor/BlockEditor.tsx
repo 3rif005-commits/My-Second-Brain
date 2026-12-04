@@ -100,6 +100,8 @@ const notionTheme = {
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AnyBlock = any;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type AnyState = any;
 
 // Cmd+K with text selected inside the editor → open inline AI.
 // Cmd+K with no selection → falls through to BrainLayoutClient's bubble-phase
@@ -422,6 +424,17 @@ export const BlockEditor = forwardRef<BlockEditorHandle, BlockEditorProps>(
     // BlockNote's own AI menu items bring their own tool provider; route them
     // through the same formula clean-up (editorAI.ts).
     cleanEveryAICall(editor.getExtension(AIExtension));
+
+    // BlockNote 0.48 numbers a numbered list only after a change: on a note just opened
+    // every item read "." (seen 2026-12-04). Put the same content back once, out of the
+    // undo history and before the save listener below is attached, so the numbers appear.
+    useEffect(() => {
+      const view = (editor as unknown as { prosemirrorView?: { state: AnyState; dispatch: (tr: unknown) => void } }).prosemirrorView;
+      if (!view) return;
+      const { doc, tr } = view.state;
+      if (!JSON.stringify(doc.toJSON()).includes("numberedListItem")) return;
+      view.dispatch(tr.replaceWith(0, doc.content.size, doc.content).setMeta("addToHistory", false));
+    }, [editor]);
 
     // Every save goes through here: placeholders become their original blocks
     // again, so a block this editor can't show is never lost on save.

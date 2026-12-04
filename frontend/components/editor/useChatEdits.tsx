@@ -87,6 +87,7 @@ export function useChatEdits(host: ChatEditsHost): React.ReactNode {
     };
     return registerNoteOps(noteId, {
       outline: outlineNow,
+      ready: () => !!editor(),
       context: () => {
         const r = runnerRef.current;
         return {

@@ -514,6 +514,8 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
       // The note open in an editor here: the workspace's, or the note page's own.
       const editing = opts.where?.noteId ?? pageNoteId ?? null;
       const open = editing ? noteOpsFor(editing) : undefined;
+      // Sent before the editor loaded, the note read as empty and the AI said so (live 2026-12-04).
+      for (let i = 0; open?.ready && !open.ready() && i < 40; i++) await new Promise((r) => setTimeout(r, 200));
       if (open) await Promise.race([open.look().catch(() => {}), new Promise((r) => setTimeout(r, 2000))]);
       const res = await fetch("/api/agent", {
         method: "POST",
