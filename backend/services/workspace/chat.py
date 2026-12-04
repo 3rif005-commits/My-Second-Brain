@@ -304,7 +304,8 @@ async def run_note_chat(
     try:
         chunks = retrieve_chunks(query, note_id, user_id)
     except Exception as e:
-        yield {"type": "error", "content": f"retrieval failed: {e}"}
+        from services.agent.engine import _search_failed
+        yield _search_failed(e)
 
     titles: dict[str, str] = {}
     if chunks:
