@@ -31,7 +31,12 @@ change list. A new skill is only a SKILL.md: its instructions, and where its res
 
 | Step | State |
 |---|---|
-| 1 | in progress |
-| 2 | |
-| 3 | |
-| 4 | |
+| 1 | done (8ebee3f3): `components/editor/useChatEdits.tsx` is used by the workspace pane and the plain note page; the backend offers the note tools whenever a note is open (current_note_id + note_outline), on any surface. Live 2026-12-04 on /brain/[id] with Qwen: "make the Memory title red and delete the quote" → both done |
+| 2 | done (0c1297d8, aa4255a9): `NOTE_PLACES` in engine.py turns a skill's `output` (insert_below, insert_at_cursor, rewrite_selection) into an editing instruction; such skills are listed and loadable whenever a note is open; skill names forgive slips. With a note open, skills come from the list, never guessed from words (59c86533). **Live check pending**: AI Grid was down (connect refused) during the test |
+| 3 | not started: whole-note jobs (`draft_note`) still arrive as a card; the editor's selection menu still uses BlockNote's own AI |
+| 4 | not started: a new SKILL.md used from the chat on both pages, checked live |
+
+## Seen live, not ours
+
+- Gemini's free embedding quota ran out for the day: every chat outside a workspace shows a red "retrieval
+  failed: 429" box (the answer still comes). Worth turning into a quiet line.

@@ -18,7 +18,9 @@
 new note tools (format, text, table, move, wrap, insert, replace, delete, undo, page) that change blocks in place and many at once.
 Live on the deployed site with Qwen/Qwen3.8-27B only (no Claude credit): 166 requests in 4 rounds, every miss fixed in the app and re-run;
 last re-run 9/9 right first try, ~10-18 s each. The server's own Claude key no longer steps in when Qwen fails (CLAUDE_FALLBACK=false).
-Not yet: note tools on the plain note page (/brain/[id]).
+2026-12-04: one editing layer (`docs/plans/2026-12-04-one-editing-layer.md`): the chat edits the note open on ANY page
+(plain note page included, live-checked), and any skill whose `output` is insert_below / insert_at_cursor / rewrite_selection
+is run by the chat with the same note tools, no code per skill (live check pending: AI Grid was down).
 
 **The chat agent made reliable (2026-12-02, `docs/AGENT_RELIABILITY_DIAGNOSIS.md`, commits 7b2cd74e to 62ca5944, deployed and live-checked):**
 everything happens in the chat; the note's Write / Validate / Solve buttons are gone, next steps are chips under the reply.
