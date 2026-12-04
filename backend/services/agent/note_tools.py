@@ -292,6 +292,15 @@ def _folded(turn: NoteTurn, budget: int) -> str:
 
 
 def render_outline(turn: NoteTurn, budget: int = OUTLINE_LINES) -> str:
+    """The outline, and what the student's "first", "second", "last" stand for in it."""
+    if turn.version < 2 or budget != OUTLINE_LINES:
+        return _outline(turn, budget)
+    from services.agent import note_edit
+    counted = note_edit.counted_lines(turn)
+    return _outline(turn, budget) + (f"\n{counted}" if counted else "")
+
+
+def _outline(turn: NoteTurn, budget: int = OUTLINE_LINES) -> str:
     """The outline as the model reads it: `[id] type: first words`, indented by depth.
 
     Over the budget, every heading still shows and each run of other blocks keeps
@@ -881,6 +890,8 @@ def applied(op: dict, answer: dict, turn: NoteTurn) -> dict:
             out["hint"] = "They are to-dos already. To tick them: checked: true (untick: false)."
         return out
     out: dict = {"done": op["summary"], "status": "applied in the note"}
+    if op.get("left"):
+        out["left_as_they_were"] = op["left"] + ["(the rest of that part: rewrite them too in one more call if they belong to what was asked)"]
     landed = [str(x) for x in answer.get("landed") or []]
     if landed:
         roots = set(landed)

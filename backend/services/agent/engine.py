@@ -135,7 +135,9 @@ CLAIM = re.compile(
     r"gr[ae]y|brown|collapsible|gone|in (?:order|alphabetical order|bold|italic)|h[1-6]|"
     r"an? \w+ ?(?:callout|box|heading|list|table|toggle|quote|checklist))\b"
     r"|is being (?:written|added|inserted|solved)"
-    r"|j'ai (?:ajouté|inséré|supprimé|remplacé|écrit|dessiné|résolu)"
+    r"|j'ai (?:ajouté|inséré|supprimé|remplacé|écrit|dessiné|résolu|mis|changé|déplacé|coloré|transformé|remis)"
+    r"|(?:a|ont) été (?:ajouté|inséré|supprimé|remplacé|mis|changé|déplacé|coloré|transformé|remis|retiré)e?s?"
+    r"|(?:est|sont) (?:déjà |maintenant |désormais )?(?:faits?|faites?|en (?:rouge|vert|bleu|gras)|supprimée?s?)"
     r"|je vais (?:ajouter|insérer|supprimer|remplacer|écrire|dessiner|résoudre)"
     rf")|^\s*done\b|^\s*(?:{_DONE_VERBS}) (?:the|all|your|both|every|each|it|them)\b",
     re.I | re.M)

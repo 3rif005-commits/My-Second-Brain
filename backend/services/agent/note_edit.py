@@ -11,6 +11,7 @@ The page has the last word (frontend/lib/noteRunner.ts): here the request is und
 blocks are found in the outline, and what can be refused early is."""
 from __future__ import annotations
 
+import json
 import re
 from typing import Any
 
@@ -74,7 +75,10 @@ _KIND_OF = {
     "blockquote": ("quote", None), "pre": ("codeBlock", None), "img": ("image", None), "hr": ("divider", None),
     "bulletlistitem": ("bulletListItem", None), "numberedlistitem": ("numberedListItem", None),
     "checklistitem": ("checkListItem", None), "togglelistitem": ("toggleListItem", None), "codeblock": ("codeBlock", None),
-    "subheading": ("heading", 3), "subtitle": ("heading", 3)}
+    "subheading": ("heading", 3), "subtitle": ("heading", 3),
+    "tableau": ("table", None), "tableaux": ("table", None), "photo": ("image", None), "citation": ("quote", None),
+    "titre": ("heading", None), "paragraphe": ("paragraph", None), "formule": ("math", None), "équation": ("math", None),
+    "encadré": ("callout", None), "puce": ("bulletListItem", None), "diagramme": ("interactive", None), "schéma": ("interactive", None)}
 _CALLOUTS = ("OVERVIEW", "NOTE", "TIP", "IMPORTANT", "WARNING", "CAUTION", "FORMULA", "ANALOGY", "EXAM")
 _ALL = re.compile(r"^(?:all|every|each)\s+(?:the\s+|of\s+the\s+)?(.+)$", re.I)
 
@@ -157,9 +161,54 @@ def _of_kind(turn: NoteTurn, what: str, scope: range | None) -> list[str] | None
 _WHOLE = ("all", "everything", "the whole note", "the note", "*")
 _ORDER = {"first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6, "seventh": 7, "eighth": 8, "ninth": 9,
           "tenth": 10, "last": -1, "final": -1, "second last": -2, "second to last": -2, "second-to-last": -2, "last but one": -2,
-          "premier": 1, "première": 1, "deuxième": 2, "troisième": 3, "dernier": -1, "dernière": -1}
+          "premier": 1, "première": 1, "deuxième": 2, "seconde": 2, "troisième": 3, "dernier": -1, "dernière": -1}
 _ORDINAL = re.compile(r"(?:the\s+)?(" + "|".join(sorted(map(re.escape, _ORDER), key=len, reverse=True))
                       + r"|\d+(?:st|nd|rd|th|e|er|ère|ème))\s+(.+)", re.I)
+
+
+#: Not one block of the note by itself: an item of some list, a line of a text.
+_NOT_COUNTED = {"list", "line", "section", "item", "row", "text", "number", "ordered", "unordered", "p", "li", "ul", "ol"}
+_MENTION = re.compile(r"\b(" + "|".join(sorted(map(re.escape, _ORDER), key=len, reverse=True))
+                      + r"|\d+(?:st|nd|rd|th|er|ère|ème|e))\s+((?:[^\W\d_][\w’'-]*[ ]?){1,4})", re.I)
+
+
+def counted_lines(turn: NoteTurn) -> str:
+    """“The second picture”, found by the app before the model starts: it counts badly."""
+    said: list[str] = []
+    last = ""
+    for m in _MENTION.finditer(turn.asked or ""):
+        words = m.group(2).split()
+        kind: list[str] = []
+        for w in words:
+            low = w.lower().strip("’'")
+            known = low in _KIND_OF or low.rstrip("s") in _KIND_OF or low.upper() in _CALLOUTS
+            if not known or low.rstrip("s") in _NOT_COUNTED:
+                break
+            kind.append(low)
+        if not kind and words[0].lower() in ("one", "ones"):
+            kind, rest = last.split(), words[1:]
+        else:
+            rest = words[len(kind):]
+        if not kind:
+            continue
+        last = " ".join(kind)
+        # "…of the Memory section", "…in chapter 2": theirs to find there.
+        after = " ".join(rest).lower()
+        if re.match(r"(?:of|in|from|under|inside|after|before|below|above|du|de|des|dans|sous)\b", after) \
+                and not re.match(r"(?:of|in|from|de|du|dans)\s+(?:the |this |my |la |ma |cette )?(?:note|page|document|guide)\b",
+                                 (turn.asked or "")[m.end(1):].strip()[len(last):].strip().lower()):
+            continue
+        name = f"{m.group(1).lower()} {last}"
+        try:
+            ids = _counted(turn, name, None)
+        except NoteOpError:
+            continue
+        if ids:
+            b = turn.outline[turn.index(ids[0])]
+            line = f"\"{name}\" = {nt._line({**b, 'depth': 0}, 60)}"
+            if line not in said:
+                said.append(line)
+    return "THE APP COUNTED: " + "; ".join(said) if said else ""
 
 
 def low_words(s: str) -> str:
@@ -464,6 +513,10 @@ SCHEMAS: list[dict] = [
          "ids": {**_IDS, "description": "optional: only in these blocks. " + _IDS["description"]}, "within": _WITHIN,
          "whole": {"type": "string", "enum": ["sentence", "block"], "description": "what is found grows to the whole sentence it "
                                                                               "is in (\"the sentence that starts with…\"), or to the block's whole text"},
+         "texts": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}, "text": {"type": "string"}},
+                                               "required": ["id", "text"]},
+                   "description": "to translate or reword a part: the whole new text of each of its blocks (titles, quotes, boxes, "
+                                  "items; a table as \"a | b / c | d\"), all in ONE call. Each keeps its type, look and place."},
          "bold": _FLAG, "italic": _FLAG, "underline": _FLAG, "strike": _FLAG, "code": _FLAG,
          "text_color": _COLOR, "background": {**_COLOR, "description": "highlight: " + _COLOR["description"]},
          "link": {"type": "string", "description": "a web address; \"\" removes the link"},
@@ -596,8 +649,8 @@ HOW TO WORK:
   given in quotes or after a colon are written as given.
 - "this", "here", "the selected text": ids ["selection"] (<selection> below). "The second paragraph", "the
   last table": ids ["2nd paragraph"], ["last table"]. The app counts; you never do.
-- A part translated or rewritten: ALL of its words (title, quotes, boxes, lists, table cells). note.read its
-  title, then one note.replace of it with section: true, the same blocks in the same order.
+- A part translated or reworded: ALL of its words (title, quotes, boxes, list items, table cells), in ONE
+  note.text call with `texts` (each block's id and its whole new text). Read it first if the outline cuts it.
 - Each result tells you what the note holds now, with the ids of new blocks: use those next. NOT DONE
   means the note did not change: fix the call, or tell the student why it can't be done.
 - Nothing changes without a tool call. Never say you changed something that no result shows. When
@@ -656,8 +709,10 @@ def _format_set(turn: NoteTurn, args: dict, ids: list[str]) -> tuple[dict, str]:
         c = str(args["callout"]).strip().upper()
         if c not in _CALLOUTS:
             raise NoteOpError(f"callout is one of {', '.join(_CALLOUTS)}.")
-        s["callout"] = c
-        said.append(f"{c.lower()} callout")
+        # "The caution boxes blue": the colour they asked for, not a kind they never named (2026-12-04).
+        if not (s.get("background") and turn.asked and not re.search(rf"\b(?:{_BOX_WORDS[c]})\b", turn.asked, re.I)):
+            s["callout"] = c
+            said.append(f"{c.lower()} callout")
     for key, word in (("icon", "icon"), ("language", "language"), ("caption", "caption"), ("title", "title"), ("view", "view")):
         if args.get(key) is not None and not (key == "icon" and args[key] == ""):
             s[key] = str(args[key]).strip().lower() if key in ("language", "view") else str(args[key]).strip()
@@ -847,6 +902,29 @@ def execute(tool: str, args: dict, turn: NoteTurn, worksheet: Any = None) -> tup
         if _bool(args.get("section")):
             op["section"] = True
         return f"{_these(turn, ids)}: {said}", op
+
+    if tool == "note.text" and args.get("texts"):
+        many = args["texts"]
+        if isinstance(many, str):
+            try:
+                many = json.loads(many)
+            except ValueError:
+                raise NoteOpError("`texts` is a list of {id, text}.") from None
+        texts = []
+        for x in many if isinstance(many, list) else []:
+            if not isinstance(x, dict) or x.get("text") is None:
+                continue
+            bid = find(turn, x.get("id"))[0]
+            if turn.outline[turn.index(bid)].get("type") in ("interactive", "columnList", "database"):
+                raise NoteOpError(f"The {turn.label(bid)} has no text of its own: give the blocks in it.")
+            texts.append({"id": bid, "replace": nt._no_citations(_MD_BOLD.sub(r"<strong>\1</strong>", str(x["text"])))})
+        if not texts:
+            raise NoteOpError("`texts` is a list of {id, text}: each block's whole new text.")
+        op = {"action": "text", "text": {"texts": texts}, "ids": [t["id"] for t in texts]}
+        left = _left_out(turn, [t["id"] for t in texts])
+        if left:
+            op["left"] = left
+        return f"rewrite {_these(turn, op['ids'])}", op
 
     if tool == "note.text":
         if args.get("replace_with") is not None:
@@ -1066,6 +1144,24 @@ def execute(tool: str, args: dict, turn: NoteTurn, worksheet: Any = None) -> tup
     raise NoteOpError(f"Unknown note tool {tool}.")
 
 
+def _left_out(turn: NoteTurn, ids: list[str]) -> list[str]:
+    """The part being rewritten, its blocks with words that the call left as they were."""
+    at = sorted(turn.index(i) for i in ids)
+    heads = [i for i in range(at[0], -1, -1) if turn.outline[i].get("type") == "heading"]
+    for h in heads:
+        span = _span(turn, str(turn.outline[h]["id"]))
+        if at[-1] in span:
+            break
+    else:
+        return []
+    words = [i for i in span if turn.outline[i].get("type") not in ("callout", "columnList", "column", "interactive", "image")
+             and str(turn.outline[i].get("text") or "").strip()]
+    rest = [i for i in words if str(turn.outline[i]["id"]) not in ids]
+    if not rest or len(rest) > 15 or len(ids) < max(2, len(words) // 3):
+        return []
+    return [nt._line({**turn.outline[i], "depth": 0}, 60) for i in rest]
+
+
 def _keep_special(turn: NoteTurn, bid: str, last: str | None, html: str, *, section: bool) -> None:
     """A rewrite never drops a picture, a live block, columns or a database by accident."""
     first = turn.index(bid)
@@ -1162,6 +1258,10 @@ def _what_html(html: str) -> str:
 
 # ── what the model sees besides the outline ─────────────────────────────────
 
+_UNDO = re.compile(r"\b(?:undo|revert|take (?:it|that|this|them) back|put (?:it|that|them|\w+ \w+) back|bring (?:it|that|them|\w+ \w+) back|"
+                   r"as it was|annule|annuler|remets|remettre|défais|reviens)\b", re.I)
+
+
 def context(turn: NoteTurn) -> str:
     """The note's title, what is selected, what was changed: after the outline."""
     from services.text_hygiene import untrusted as safe
@@ -1180,4 +1280,8 @@ def context(turn: NoteTurn) -> str:
     if turn.changes:
         lines = "\n".join(f"{str(c.get('id'))}: {safe(str(c.get('what'))[:140])}{' (undone)' if c.get('undone') else ''}" for c in turn.changes[-8:])
         out.append(f"<your_changes>since the page was opened, oldest first:\n{lines}\n</your_changes>")
+        last = next((c for c in reversed(turn.changes) if not c.get("undone")), None)
+        if last and _UNDO.search(turn.asked or ""):
+            out.append(f"They ask to take something back: note.undo does it exactly (change \"{last.get('id')}\" is your last: "
+                       f"{safe(str(last.get('what'))[:100])}). Never rewrite or re-add it by hand.")
     return "\n".join(out)

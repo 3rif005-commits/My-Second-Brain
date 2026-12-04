@@ -37,6 +37,8 @@ export interface Change {
 const KEPT_CHANGES = 60;
 
 /** A block's words, its inner blocks' too. */
+const plainWords = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+
 function said(b: Block): string {
   const own = (c: unknown): string => Array.isArray(c) ? c.map((x: Block) => x?.text ?? (x?.props?.latex || own(x?.content))).join("") : "";
   return [own(b.content), ...(b.children ?? []).map(said)].join(" ").replace(/\s+/g, " ").trim();
@@ -93,9 +95,9 @@ export class NoteRunner {
       if (c.undone || c.op.action !== "delete") continue;
       const gone: Block[] = [];
       walk(c.before, (b, parents) => { if (!parents.some((p) => gone.includes(p)) && said(b) && !find(c.after, b.id) && !find(this.ed.document, b.id)) gone.push(b); });
-      if (!words.every((w) => gone.some((g) => said(g) === w))) continue;
+      if (!words.every((w) => gone.some((g) => plainWords(said(g)) === plainWords(w)))) continue;
       if (c.turn === (op.turn || op.id)) return;            // taken out and put elsewhere in one request
-      const first = gone.find((g) => words.includes(said(g)))!;
+      const first = gone.find((g) => words.some((w) => plainWords(w) === plainWords(said(g))))!;
       const at = locate(c.before, first.id)!;
       // The nearest neighbour still there. None: its place is gone too, nothing to say.
       const there = (b?: Block) => !!b && !!find(this.ed.document, b.id);

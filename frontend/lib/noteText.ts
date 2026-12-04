@@ -1,6 +1,7 @@
 // Words of the note changed or styled where they are (lib/noteTree.ts): the rest of each
 // block, its other styles, links and formulas are left alone.
 import { type Block, type Edited, EditError, find, walk } from "./noteTree";
+import { editTable } from "./noteTable";
 
 export interface TextStyle {
   bold?: boolean; italic?: boolean; underline?: boolean; strike?: boolean; code?: boolean;
@@ -13,6 +14,7 @@ export interface TextEdit {
   style?: TextStyle;
   matchCase?: boolean; wholeWord?: boolean; regex?: boolean;
   whole?: "sentence" | "block";         // what is found grows to the sentence it is in, or to the whole text
+  texts?: { id: string; replace: string }[];   // several blocks, each given its whole new text
   nth?: number;                         // only this match, counted from 1 (-1: the last)
   cells?: { rows?: number[]; columns?: number[] };   // only these cells of a table
 }
@@ -246,7 +248,32 @@ function rewriteText(doc: Block[], e: TextEdit): Edited {
   return { ...styled, landed: [b.id] };
 }
 
+/** Several blocks rewritten at once (a part translated, reworded): each keeps its type, look and place.
+ *  A table's text is written as the outline shows it: "a | b / c | d". */
+function rewriteMany(doc: Block[], texts: { id: string; replace: string }[]): Edited {
+  let out = doc;
+  const landed: string[] = [];
+  for (const t of texts) {
+    const b = find(out, t.id);
+    if (!b) throw new EditError(`Block ${t.id.slice(0, 8)} is not in the note.`);
+    if (b.type === "table") {
+      const rows = t.replace.split(/\s*(?:\n| \/ )\s*/).map((r) => r.split("|").map((c) => c.trim()));
+      const have: Block[] = b.content.rows;
+      if (rows.length !== have.length || rows.some((r, i) => r.length !== have[i].cells.length)) {
+        throw new EditError(`The table ${t.id.slice(0, 8)} has ${have.length} rows of ${have[0]?.cells.length} cells: write them all, "a | b / c | d", or use note.table.`);
+      }
+      const set = rows.flatMap((r, i) => r.map((text, j) => ({ row: i === 0 && b.content.headerRows ? "header" : String(b.content.headerRows ? i : i + 1), column: String(j + 1), text })));
+      out = editTable(out, b.id, { set } as never).doc;
+    } else if (b.type === "interactive" || b.type === "columnList" || b.type === "column") {
+      throw new EditError(`Block ${t.id.slice(0, 8)} has no text of its own: give the blocks in it.`);
+    } else out = rewriteText(out, { ids: [b.id], replace: t.replace.replace(/ ?⏎ ?/g, "\n") }).doc;
+    landed.push(b.id);
+  }
+  return { doc: out, landed, data: { rewritten: `${landed.length} blocks` } };
+}
+
 export function editText(doc: Block[], e: TextEdit): Edited {
+  if (e.texts?.length) return rewriteMany(doc, e.texts);
   if (e.replace?.includes("⏎")) e = { ...e, replace: e.replace.replace(/ ?⏎ ?/g, "\n") };
   if (e.find === undefined && e.replace !== undefined) return rewriteText(doc, e);
   if (e.find !== undefined && !e.find) throw new EditError("`find` is empty.");

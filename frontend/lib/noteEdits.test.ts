@@ -188,6 +188,16 @@ Kernel = 2</code></pre>`));
     expect(of("math")[0].props.latex).toBe("f = \\frac{1}{LC}");
   });
 
+  it("of several blocks are rewritten in one change, each keeping its type and look", async () => {
+    await load('<h2>Memory</h2><p data-text-color="red">Virtual memory.</p><div data-type="callout" data-callout-type="TIP"><p>Page size.</p></div><table><tr><th>A</th><th>B</th></tr><tr><td>fast</td><td>slow</td></tr></table>');
+    const t = of("table")[0].id;
+    await text({ texts: [{ id: id("Memory"), replace: "Mémoire" }, { id: id("Virtual"), replace: "Mémoire virtuelle." },
+      { id: of("callout")[0].id, replace: "Taille de page." }, { id: t, replace: "A | B / rapide | lent" }] });
+    expect(tree()).toEqual(["h2 Mémoire", "p Mémoire virtuelle.", "callout", "  p Taille de page.", "table"]);
+    expect(doc()[1].props.textColor).toBe("red");
+    expect(rows()).toEqual([["A", "B"], ["rapide", "lent"]]);
+    await expect(text({ texts: [{ id: t, replace: "x | y" }] })).rejects.toThrow(/2 rows/);
+  });
   it("grow to the sentence or the block they are in", async () => {
     await load("<p>First one, 4.5 V. The details <strong>matter</strong> a lot: see p.3 for more! Last one.</p><p>The details matter here too.</p>");
     await text({ find: "details matter", whole: "sentence", style: { textColor: "red" } });

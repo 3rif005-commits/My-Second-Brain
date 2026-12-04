@@ -203,6 +203,13 @@ def test_one_kind_of_box_is_not_every_box():
         assert len(run("note.format", boxes(asked), ids=["all callouts"], callout="EXAM")["ids"]) == 5, asked
 
 
+def test_a_box_coloured_keeps_its_kind_unless_one_is_named():
+    op = run("note.format", boxes("make all the caution boxes blue"), ids=["all WARNING callouts"], background="blue", callout="NOTE")
+    assert "callout" not in op["set"] and op["set"]["background"] == "blue"
+    op = run("note.format", boxes("make it an exam box with a blue background"), ids=["all WARNING callouts"], background="blue", callout="EXAM")
+    assert op["set"]["callout"] == "EXAM"
+
+
 def test_titles_are_not_numbered_unasked():
     plain = lambda asked: NoteTurn("n1", [B(0xa1, 0, "heading", "Memory", level=2), B(0xb1, 0, "heading", "Files", level=2)],
                                    acks=True, version=2, turn_id="t1", asked=asked)
@@ -244,6 +251,40 @@ def test_a_long_note_shows_what_a_request_can_name():
         if b["type"] in ("heading", "table", "image"):
             assert f"[{b['id'][:8]}]" in text
     assert re.search(r"\[… \d+ blocks folded: \[\w+\] … \[\w+\]: .*bullet", text)
+
+
+def test_the_app_counts_what_the_message_numbers():
+    def told(asked):
+        t = NoteTurn("n1", [B(0xa0, 0, "heading", "Pages", level=2), B(0xb1, 1, "quote", "one"), B(0xd1, 0, "image", "Fig 1"),
+                            B(0xb2, 0, "quote", "two"), B(0xd2, 0, "image", "Fig 2"), B(0xd3, 0, "image", "Fig 3"), B(0xc1, 0, "table", "x")],
+                     acks=True, version=2, turn_id="t1", asked=asked)
+        text = note_tools.render_outline(t)
+        return (text.split("THE APP COUNTED: ")[1] if "COUNTED" in text else ""), t
+    assert "[000000b1] quote: one" in told("delete the first quote of the note")[0]
+    s, t = told("delete the second picture and make the last one half as wide")
+    assert "[000000d2] image: Fig 2" in s and '"last picture" = [000000d3]' in s
+    assert short(run("note.delete", t, ids=["2nd picture"])) == ["d2"]
+    assert "[000000c1] table" in told("mets le premier titre en vert et supprime le dernier tableau")[0]
+    assert "h2" in told("mets le premier titre en vert et supprime le dernier tableau")[0]
+    for none in ("the first quote in the Pages section", "make the last list item blue", "the second row of the table", "first, do it", "delete it"):
+        assert told(none)[0] == "", none
+
+
+def test_a_part_rewritten_in_one_call_and_what_it_left_out():
+    t = turn()
+    op = run("note.text", t, texts=[{"id": "000000a2", "text": "Mémoire virtuelle."}, {"id": "000000a4", "text": "Une page fait 4 Ko."}])
+    assert op["text"]["texts"][1]["replace"] == "Une page fait 4 Ko." and short(op) == ["a2", "a4"]
+    assert any("Memory" in x for x in op["left"]) and any("Pages" in x for x in op["left"])
+    with pytest.raises(NoteOpError, match="no text of its own"):
+        run("note.text", t, texts=[{"id": "000000c6", "text": "x"}])
+
+
+def test_an_undo_request_is_pointed_at_note_undo():
+    t = NoteTurn("n1", turn().outline, acks=True, version=2, asked="undo that last one only",
+                 changes=[{"id": "c4", "what": "Remove the quote", "undone": False}])
+    assert 'change "c4"' in note_edit.context(t)
+    t.asked = "make it blue"
+    assert "take something back" not in note_edit.context(t)
 
 
 def test_the_end_of_a_list_is_after_its_last_item():
