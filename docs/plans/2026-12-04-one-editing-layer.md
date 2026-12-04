@@ -36,8 +36,10 @@ change list. A new skill is only a SKILL.md: its instructions, and where its res
 | 3 | done. Whole-page skills (45809d43): run from the chat with a note open, or inserted from their card while the note is open, their page is ONE insert of the editing layer (change list, tint, Undo); `source_ids` ride on the op so the workspace still links sections to their sources. Plans (worksheet map, study-guide chapters) keep their own writers. Editor AI menu (ae74f764's parent): a skill clicked there is asked for in the chat (`skillRequest`), which loads it and edits with the note tools. BlockNote's own items (Improve writing, Fix spelling, Translate, Simplify) still use xl-ai |
 | 4 | done (ae74f764): `backend/skills/key-takeaways/SKILL.md`, no code. Live 2026-12-04 on /brain/[id] with Qwen: selected a paragraph → AI menu showed "Key takeaways" → click → chat loaded the skill, added a TIP box "Key takeaways" (4 bullets, key words bold) right below, paragraph untouched |
 
-Not checked live yet: a whole-page skill put in by the chat (no test note with sources); "undo that" after a skill
-(blocked: Cloudflare in front of Render answered 429 "Just a moment…" to the chat after many test requests).
+Live 2026-12-04 (Qwen): "make flashcards from my source" in a workspace → 8 toggles at the end of the note, card
+"In …" with Undo; "undo that" → note.undo, note back to its title. AI menu → "Improve Writing" on a misspelled
+paragraph (f5ddc7d0) → rewritten in place by the chat, with Undo. The whole AI menu now goes through the chat;
+only BlockNote's review buttons (accept/revert) remain for xl-ai runs, which nothing starts any more.
 
 ## Seen live, not ours
 
