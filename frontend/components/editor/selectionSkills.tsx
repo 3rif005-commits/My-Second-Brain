@@ -19,8 +19,7 @@ import {
   AIExtension, AIMenu, AIToolbarButton, getDefaultAIMenuItems,
   type AIMenuSuggestionItem,
 } from "@blocknote/xl-ai";
-// The model's formulas written as text become real ones (editorAI.ts).
-import { editorStreamTools } from "./editorAI";
+import { askChat } from "@/lib/askChat";
 
 export type SelectionSkill = {
   name: string;
@@ -87,6 +86,13 @@ export function streamToolsFor(output: SelectionSkill["output"]) {
     : { add: true, delete: false, update: false };
 }
 
+/** What a click on a skill says in the chat: its name, so the chat loads exactly that skill. */
+export function skillRequest(s: Pick<SelectionSkill, "name" | "output">): string {
+  return s.output === "rewrite_selection"
+    ? `Use the ${s.name} skill on the part I selected (change it in place).`
+    : `Use the ${s.name} skill on the part I selected (put the result just below it).`;
+}
+
 function title(name: string) {
   return name.replace(/-/g, " ").replace(/^\w/, (c) => c.toUpperCase());
 }
@@ -111,15 +117,13 @@ export function selectionMenuItems(
     aliases: [s.name],
     group: "Skills",
     size: "small",
+    // One editing layer (docs/plans/2026-12-04-one-editing-layer.md): a skill runs in the chat,
+    // which reads the selection and edits the note with its own tools, in its change list,
+    // with its Undo — the same whether the skill is clicked here or asked for in words.
     onItemClick: async () => {
       restoreSelection(editor);
-      await editor.getExtension(AIExtension)?.invokeAI({
-        useSelection: true,
-        userPrompt: s.prompt,
-        streamToolsProvider: editorStreamTools({
-          defaultStreamTools: streamToolsFor(s.output),
-        }),
-      });
+      editor.getExtension(AIExtension)?.closeAIMenu?.();
+      askChat(skillRequest(s));
     },
   }));
   return [...items, ...base];

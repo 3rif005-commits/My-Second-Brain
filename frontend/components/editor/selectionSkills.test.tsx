@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi } from "vitest";
-import { selectionMenuItems, streamToolsFor, type SelectionSkill } from "./selectionSkills";
+import { selectionMenuItems, skillRequest, streamToolsFor, type SelectionSkill } from "./selectionSkills";
 
 const SKILL: SelectionSkill = {
   name: "define-terms", description: "Define every term.",
@@ -31,15 +31,16 @@ describe("selection menu skills", () => {
     }
   });
 
-  it("sends the skill's body as the prompt, on the selection", async () => {
+  it("asks the chat for the skill instead of running its own AI", async () => {
     const invokeAI = vi.fn();
+    const asked: string[] = [];
+    const on = (e: Event) => asked.push((e as CustomEvent).detail.text);
+    window.addEventListener("ask-chat", on);
     const [item] = selectionMenuItems(editor(true, invokeAI), "user-input", [SKILL], DEFAULTS);
     await item.onItemClick(() => {});
-    expect(invokeAI).toHaveBeenCalledOnce();
-    const opts = invokeAI.mock.calls[0][0];
-    expect(opts.useSelection).toBe(true);
-    expect(opts.userPrompt).toBe(SKILL.prompt);
-    expect(opts.streamToolsProvider).toBeDefined();
+    window.removeEventListener("ask-chat", on);
+    expect(invokeAI).not.toHaveBeenCalled();
+    expect(asked[0]).toContain(SKILL.name);
   });
 
   it("lets the output contract decide what may change — and never delete", () => {
@@ -79,5 +80,13 @@ describe("keeping the selection across the menu opening", () => {
     view.state.selection = mk(3, 3);
     expect(restoreSelection(editor)).toBe(false);
     expect(view.dispatch).not.toHaveBeenCalled();
+  });
+});
+
+
+describe("a skill clicked in the AI menu", () => {
+  it("is asked for in the chat by name, with where its result goes", () => {
+    expect(skillRequest({ name: "define-terms", output: "insert_below" })).toMatch(/define-terms skill.*below/);
+    expect(skillRequest({ name: "tidy", output: "rewrite_selection" })).toMatch(/tidy skill.*in place/);
   });
 });
