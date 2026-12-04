@@ -188,6 +188,11 @@ _WORDS_FOR_CALL = re.compile(r"\s*(?:\[tools?\b[^\]\n]*\]|</?tool_call>|<functio
                              r"\{\s*\"name\"\s*:\s*\"[\w.]+\"\s*,\s*\"(?:arguments|parameters)\".*\})\s*", re.S)
 
 
+#: A block id as the outline shows it ("[a0a48e0a]", or the whole uuid).
+#: Letters AND digits, so neither a date (20261204) nor a word (deadbeef) counts.
+BLOCK_REF = re.compile(r"\b(?=[0-9a-f]{0,7}[a-f])(?=[0-9a-f]{0,7}[0-9])[0-9a-f]{8}\b")
+
+
 def written_call(text: str) -> bool:
     """The whole reply is a tool call the model wrote out instead of making."""
     return bool((text or "").strip()) and bool(_WORDS_FOR_CALL.fullmatch(text))
@@ -1459,6 +1464,11 @@ async def _stream_loop(
                     ",".join(c["name"] for c in pending_tool_calls) or "-",
                     " (forced)" if forced else "")
         assistant_text = [text]
+        if pending_tool_calls and BLOCK_REF.search(text):
+            # Notes to itself before a call ("The table is [a0a48e0a]. I need to…", live
+            # 2026-12-04): block ids mean nothing to the student. The model keeps its words.
+            yield _ev({"type": "retract", "chars": len(text)})
+            turn_text = turn_text[:len(turn_text) - len(text)]
 
         if not pending_tool_calls:
             more = round_index + 1 < MAX_TOOL_ROUNDS and bool(round_tools)

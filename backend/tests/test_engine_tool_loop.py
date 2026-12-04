@@ -441,3 +441,10 @@ def test_a_failed_search_is_a_quiet_line_not_an_error():
     ev = engine._search_failed(RuntimeError("429 RESOURCE_EXHAUSTED. {'error': {'code': 429}}"))
     assert ev["type"] == "status" and "limit" in ev["content"] and "{" not in ev["content"]
     assert "did not work" in engine._search_failed(RuntimeError("timeout"))["content"]
+
+
+def test_a_block_id_is_told_from_dates_and_words():
+    for said in ("The table is [a0a48e0a]. I need to colour it.", "Block 3f2a9c01-1111-4222-8333-444455556666 next."):
+        assert engine.BLOCK_REF.search(said), said
+    for said in ("On 20261204 the deadbeef test passed.", "Photosynthesis makes ATP."):
+        assert not engine.BLOCK_REF.search(said), said

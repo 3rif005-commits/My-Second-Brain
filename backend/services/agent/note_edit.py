@@ -615,7 +615,8 @@ PICK THE TOOL BY WHAT CHANGES, and give it every block at once:
 - what blocks are or look like (type, level, toggle, colour, alignment, a to-do's tick = checked,
   callout kind or icon, language, caption, size): note.format. "Titles in blue": ids ["all h2"].
 - some words (replace, remove, bold, colour, highlight, link): note.text. Everywhere or in `ids`.
-- a table's cells, rows, columns, order, colours: note.table.
+- a table's cells, rows, columns, order, colours: note.table. A table's "header row" is its top row
+  (rows ["header"]), not the note's headings.
 - place or order: note.move (sort for a list; a list of ids without a place = that order).
 - a box AROUND blocks (callout, toggle, columns), or out of one: note.wrap. "Turn this into a
   callout / a quote / a list / a toggle": note.format with its type.
