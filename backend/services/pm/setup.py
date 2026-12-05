@@ -26,7 +26,7 @@ FIELDS: dict[str, dict[str, tuple[str, list[str] | None]]] = {
         "Out of scope": ("rich_text", None),
         "Phase": ("select", ["Initiate", "Plan", "Execute", "Close"]),
         "Gate": ("rich_text", None),              # "done when" for the current phase
-        "Status": ("select", ["Active", "Paused", "Done", "Stopped"]),
+        "Status": ("select", ["Proposed", "Active", "Paused", "Done", "Stopped"]),
         "Start": ("date", None),
         "Target end": ("date", None),
     },
@@ -44,7 +44,7 @@ FIELDS: dict[str, dict[str, tuple[str, list[str] | None]]] = {
         "Probability": ("number", None),          # 1-5
         "Impact": ("number", None),               # 1-5
         "Response": ("select", ["Avoid", "Reduce", "Transfer", "Accept"]),
-        "Status": ("select", ["Open", "Watching", "Closed", "Happened"]),
+        "Status": ("select", ["Proposed", "Open", "Watching", "Closed", "Happened"]),
         "Review by": ("date", None),
         "Plan": ("rich_text", None),
     },
@@ -63,6 +63,9 @@ FIELDS: dict[str, dict[str, tuple[str, list[str] | None]]] = {
         "Next contact": ("date", None),
     },
 }
+
+#: the user, as a person in People
+ME = "Me"
 
 ICONS = {"Projects": "🗂️", "Work": "✅", "Risks": "⚠️", "Log": "📒", "People": "👥"}
 
@@ -100,6 +103,15 @@ async def ensure_space(conn: asyncpg.Connection, user_id: str) -> dict[str, Any]
         layout = await _build(conn, user_id)
         await conn.execute(
             "INSERT INTO pm_spaces (user_id, layout) VALUES ($1, $2)", user_id, layout
+        )
+        # "Me": work the user adds by talking is owned by the user unless they say otherwise.
+        from services.db import rows as rows_service
+        people = layout["People"]
+        await rows_service.create_row_core(
+            conn, user_id, people["data_source_id"], title=ME,
+            properties={people["keys"]["Name"]: {"type": "title", "title": ME},
+                        people["keys"]["Role"]: {"type": "rich_text", "rich_text": "Project lead"}},
+            trigger_automations=False,
         )
     return layout
 

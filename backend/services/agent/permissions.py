@@ -48,7 +48,7 @@ _DESTRUCTIVE = {"brain.delete_note", "editor.delete_block"}
 # an injection achieves is a new note the user can delete.
 _MUTATES_EXISTING = {
     "brain.update_note", "brain.patch_note", "brain.move_note",
-    "brain.set_mastery", "brain.update_row",
+    "brain.set_mastery", "brain.update_row", "pm.update", "pm.accept", "pm.undo",
     "editor.replace_block", "editor.insert_block",
 }
 
@@ -110,6 +110,14 @@ _TOOL_MIN_TIER: dict[str, Tier] = {
     "brain.query_database":      Tier.EXTERNAL,
     "brain.create_row":          Tier.INTERNAL_API,
     "brain.update_row":          Tier.INTERNAL_API,
+    # Project tools (services/pm/tools.py): two reads, three writes to the
+    # user's own PM databases. Every write is one undoable change batch.
+    "pm.check":                  Tier.EXTERNAL,
+    "pm.status":                 Tier.EXTERNAL,
+    "pm.update":                 Tier.INTERNAL_API,
+    "pm.ask":                    Tier.INTERNAL_API,
+    "pm.accept":                 Tier.INTERNAL_API,
+    "pm.undo":                   Tier.INTERNAL_API,
     # About you (services/memory.py) — the app's own data, like a note write.
     "memory.remember":           Tier.INTERNAL_API,
     # Web research (Tavily) — only the query leaves; gated below. HACKATHON-TAVILY

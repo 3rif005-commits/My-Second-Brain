@@ -24,6 +24,7 @@ from typing import Any, AsyncIterator
 from models.agent import AgentRequest, Mode, Tier
 from services.agent.brain_tools import BRAIN_TOOL_SCHEMAS, execute_brain_tool, get_note_meta
 from services.db import changes as db_changes
+from services.pm import tools as pm_tools
 from services.agent.mcp_client import (
     McpServerConfig, discover_tools, call_tool as mcp_call_tool, log_tool_call
 )
@@ -854,18 +855,18 @@ async def _routed_turn(request: AgentRequest, user_id: str,
     whitelisted_names: set[str] | None = None
     for s in matched:
         if s.tools is not None:
-            namespaced = {f"brain.{t}" if not t.startswith("brain.") else t
-                          for t in s.tools}
+            namespaced = {t if "." in t else f"brain.{t}" for t in s.tools}
             whitelisted_names = (
                 whitelisted_names & namespaced
                 if whitelisted_names is not None
                 else namespaced
             )
 
+    offered = BRAIN_TOOL_SCHEMAS + pm_tools.PM_TOOL_SCHEMAS
     tool_schemas = (
-        [t for t in BRAIN_TOOL_SCHEMAS if t["name"] in whitelisted_names]
+        [t for t in offered if t["name"] in whitelisted_names]
         if whitelisted_names is not None
-        else BRAIN_TOOL_SCHEMAS
+        else offered
     )
 
     # Fetch live MCP tools (best-effort; empty if no servers configured)
@@ -2045,6 +2046,17 @@ async def _stream_loop(
                         result = await asyncio.to_thread(web_research.search, args)
                         # Web pages are text nobody here wrote.
                         untrusted_context = True
+                    elif tool in pm_tools.PM_TOOL_NAMES:
+                        token = db_changes.current_batch.set(turn_batch)
+                        try:
+                            result = await pm_tools.execute(tool, args, user_id, user_text=user_text)
+                        except pm_tools.PmRefusal as e:
+                            _answer(slot, f"NOT DONE, nothing changed: {e}")
+                            yield _ev({"type": "tool_denied", "id": slot["id"], "tool": tool,
+                                       "reason": str(e)[:300]})
+                            continue
+                        finally:
+                            db_changes.current_batch.reset(token)
                     else:
                         # Every database change in this turn goes into one change batch,
                         # so the whole turn can be undone (services/db/changes.py).

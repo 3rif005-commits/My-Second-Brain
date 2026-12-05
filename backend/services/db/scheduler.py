@@ -47,6 +47,7 @@ _TRIGGERS_JOB_ID = "background_job_triggers_tick"
 _SCHEDULES_JOB_ID = "background_job_schedules_tick"
 _NOTION_JOB_ID = "notion_auto_sync_tick"
 _BACKUP_JOB_ID = "local_backup_tick"
+_PM_NUDGE_JOB_ID = "pm_checkin_nudge_tick"
 
 _scheduler: AsyncIOScheduler | None = None
 
@@ -217,6 +218,17 @@ async def _tick_backup() -> None:
         logger.exception("scheduler tick: backup pass failed")
 
 
+async def _tick_pm_nudge() -> None:
+    """The 9:00 project check-in bell (services/pm/nudge.py): code only, no AI."""
+    from services.pm import nudge
+    try:
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            await nudge.run_due(conn)
+    except Exception:
+        logger.exception("scheduler tick: pm check-in nudge failed")
+
+
 def start_scheduler() -> None:
     """Idempotent: a second call while already running is a no-op (matches
     `get_pool()`'s own "creating it on first call" posture)."""
@@ -234,6 +246,8 @@ def start_scheduler() -> None:
     scheduler.add_job(_tick_notion, IntervalTrigger(seconds=_TICK_INTERVAL_SECONDS),
                       id=_NOTION_JOB_ID, max_instances=1, coalesce=True)
     scheduler.add_job(_tick_backup, IntervalTrigger(minutes=30), id=_BACKUP_JOB_ID, max_instances=1, coalesce=True)
+    scheduler.add_job(_tick_pm_nudge, IntervalTrigger(minutes=5), id=_PM_NUDGE_JOB_ID,
+                      max_instances=1, coalesce=True)
     scheduler.start()
     _scheduler = scheduler
 

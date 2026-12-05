@@ -13,6 +13,9 @@ CREATE TABLE IF NOT EXISTS pm_spaces (
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
+-- The day the 9:00 check-in reminder last rang (services/pm/nudge.py): once a day at most.
+ALTER TABLE pm_spaces ADD COLUMN IF NOT EXISTS last_nudge date;
+
 ALTER TABLE pm_spaces ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "pm_spaces: read own" ON pm_spaces;
 CREATE POLICY "pm_spaces: read own" ON pm_spaces

@@ -133,7 +133,7 @@ async def test_list_batches_shows_newest_first(patched_pool, db_conn, test_user)
             user_id=test_user))
         await _close_batch(db_conn)
     listed = await changes.list_batches(db_conn, test_user)
-    assert [b["why"] for b in listed][:2] in (["second", "first"], ["first", "second"])
+    assert [b["why"] for b in listed][:2] == ["second", "first"]
     assert all(b["rows_touched"] == 1 and not b["undone"] for b in listed)
 
 

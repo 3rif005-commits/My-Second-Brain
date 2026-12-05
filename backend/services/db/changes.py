@@ -101,7 +101,7 @@ async def list_batches(conn: asyncpg.Connection, user_id: str, limit: int = 20) 
                count(DISTINCT note_id) AS rows_touched,
                bool_and(undone_at IS NOT NULL) AS undone
         FROM db_change_log WHERE user_id = $1
-        GROUP BY batch_id ORDER BY min(created_at) DESC LIMIT $2
+        GROUP BY batch_id ORDER BY max(id) DESC LIMIT $2
         """,
         user_id, limit,
     )
