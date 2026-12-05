@@ -382,10 +382,17 @@ async def _status(conn, user_id, args, today) -> dict[str, Any]:
     }
 
 
+SHAPE = ('Each change is an object: {"in": "Work", "set": {"Name": "Write the survey", "Due": "2026-12-20"}} '
+         'to add a row, or {"in": "Work", "row": "Write the survey", "set": {"Status": "Done"}} to change one.')
+
+
 async def _update(conn, user_id, args, user_text, today, *, asking: bool = False) -> dict[str, Any]:
     change_list = args.get("changes") or []
     if not isinstance(change_list, list) or not change_list:
-        raise PmRefusal("Nothing to change: `changes` is empty.")
+        raise PmRefusal("Nothing to change: `changes` is empty. " + SHAPE)
+    for i, c in enumerate(change_list, 1):
+        if not isinstance(c, dict) or not isinstance(c.get("set") or {}, dict):
+            raise PmRefusal(f"Change {i} is not in the right shape. " + SHAPE)
     grounded_ok = quote_is_users(args.get("quote"), user_text)
     if args.get("quote") and not grounded_ok:
         raise PmRefusal("`quote` must be the user's exact words from this message. "
@@ -416,7 +423,10 @@ async def _update(conn, user_id, args, user_text, today, *, asking: bool = False
                 raise PmRefusal(f"\"in\" must be one of {', '.join(DATABASES)}.")
             row = ctx.find(db, c["row"], project=default_project) if c.get("row") else None
             if c.get("row") and row is None:
-                raise PmRefusal(f"No row called \"{c['row']}\" in {db}. To add it, leave out \"row\".")
+                raise PmRefusal(
+                    f"No row called \"{c['row']}\" in {db}. \"row\" only names a row that already exists. "
+                    f"To ADD it, leave out \"row\" and put the name in \"set\": "
+                    f"{{\"in\": \"{db}\", \"set\": {{\"Name\": \"{c['row']}\", ...}}}}")
             status_after = values.get("Status", row.get("Status") if row else None)
             if row is None and db == "Work" and "Status" not in values:
                 status_after = values["Status"] = "To do"
@@ -448,7 +458,8 @@ async def _update(conn, user_id, args, user_text, today, *, asking: bool = False
             if row is None:
                 name = values.pop("Name", None)
                 if not name:
-                    raise PmRefusal(f"A new {db} row needs a \"Name\".")
+                    raise PmRefusal(f"A new {db} row needs a \"Name\" inside \"set\": "
+                                    f"{{\"in\": \"{db}\", \"set\": {{\"Name\": \"...\", ...}}}}")
                 if asking:
                     dup = next((q for q in ctx.items("Log") if _norm(q.title) == _norm(str(name))
                                 and q.get("Status") == "Open"), None)

@@ -98,7 +98,7 @@ READ_ONLY_TOOLS = frozenset({
     "brain.list_databases", "brain.get_database_schema", "brain.query_database",
     "skill.load", "workspace.list_sources", "workspace.search_source",
     "workspace.find_elements", "workspace.look_at", "web.search_web",
-    "workspace.read_pages", "note.read", "turn.answer_only",
+    "workspace.read_pages", "note.read", "turn.answer_only", "pm.check", "pm.status",
 })
 
 #: Offered only when a reply claimed work it did not do and a call is now required:
@@ -115,7 +115,9 @@ _DONE_VERBS = (r"inserted|added|removed|deleted|replaced|drawn|drew|written|wrot
                r"updated|put|placed|moved|cleared|solved|ran|started|fixed|rewritten|plotted|"
                r"extracted|generated|made|changed|renamed|colou?red|recolou?red|formatted|converted|"
                r"turned|sorted|reordered|swapped|duplicated|copied|merged|highlighted|bolded|ticked|"
-               r"cent(?:er|r)ed|aligned|wrapped|resized|undone|restored|reverted")
+               r"cent(?:er|r)ed|aligned|wrapped|resized|undone|restored|reverted|"
+               # project records (services/pm): "I proposed 1 project, 4 tasks" with nothing saved (lab 2026-12-05)
+               r"proposed|accepted|logged|recorded|marked|planned")
 _DO_VERBS = (r"insert|add|remove|delete|replace|draw|write|create|update|put|place|move|"
              r"clear|solve|run|start|fix|rewrite|plot|extract|generate|continue|proceed|"
              r"change|rename|colou?r|format|convert|turn|sort|reorder|swap|duplicate|copy|merge|"
@@ -130,6 +132,7 @@ _ADV = r"(?:(?:now|just|also|first|then|go ahead and|carefully|properly|directly
 CLAIM = re.compile(
     r"\b(?:"
     rf"i(?:'ve|’ve| have)\s+{_ADV}(?:{_DONE_VERBS})"
+    rf"|i\s+{_ADV}(?:{_DONE_VERBS})\b"
     rf"|(?:let me|i(?:'ll|’ll| will)|i am going to|i(?:'m|’m) going to)\s+{_ADV}(?:{_DO_VERBS})\b"
     rf"|i(?:'m|’m| am)\s+{_ADV}(?:{_DOING_VERBS})"
     rf"|(?:has|have) (?:now )?been (?:{_DONE_VERBS})"
@@ -148,7 +151,7 @@ CLAIM = re.compile(
     # "All four changes are undone — the note is back to how it was" with no call (live 2026-12-04)
     r"|\b(?:is|are|was|were) (?:now |all |both )?(?:undone|reverted|restored|taken back)\b"
     r"|\bback to (?:how|what|the way) it (?:was|looked)\b"
-    rf")|^\s*done\b|^\s*(?:{_DONE_VERBS}) (?:the|all|your|both|every|each|it|them)\b",
+    rf")|^\s*done\b|^\s*(?:{_DONE_VERBS}) (?:the|all|your|both|every|each|it|them|[\"“'‘*]|\d)",
     re.I | re.M)
 
 SAY_DO_NUDGE = (

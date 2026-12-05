@@ -164,3 +164,10 @@ async def test_undo_takes_back_the_last_earlier_turn(pm):
     # The next undo takes back the turn before (the project itself).
     await pm("pm.undo", {}, "undo again")
     assert (await pm("pm.check", {}))["no_project"]
+
+
+async def test_wrong_shapes_are_refused_with_the_right_shape(pm):
+    with pytest.raises(PmRefusal, match='"in": "Projects", "set": {"Name": "Leak PoC"'):
+        await pm("pm.update", {"why": "x", "changes": [{"in": "Projects", "row": "Leak PoC", "set": {}}]}, "go")
+    with pytest.raises(PmRefusal, match="Change 1 is not in the right shape"):
+        await pm("pm.update", {"why": "x", "changes": ["add a task"]}, "go")
