@@ -23,6 +23,7 @@ from typing import Any, AsyncIterator
 
 from models.agent import AgentRequest, Mode, Tier
 from services.agent.brain_tools import BRAIN_TOOL_SCHEMAS, execute_brain_tool, get_note_meta
+from services.db import changes as db_changes
 from services.agent.mcp_client import (
     McpServerConfig, discover_tools, call_tool as mcp_call_tool, log_tool_call
 )
@@ -1385,6 +1386,7 @@ async def _stream_loop(
     from the chat (`retract`) before the model tries again. A turn never ends with
     nothing said: `record.failed` says why it could not finish.
     """
+    turn_batch = db_changes.new_batch(why=user_text[:200])
     approvals = approvals or set()
     record = record if record is not None else TurnRecord()
     tag = tag or uuid.uuid4().hex[:8]
@@ -2044,7 +2046,15 @@ async def _stream_loop(
                         # Web pages are text nobody here wrote.
                         untrusted_context = True
                     else:
-                        result = await execute_brain_tool(tool, args=args, user_id=user_id)
+                        # Every database change in this turn goes into one change batch,
+                        # so the whole turn can be undone (services/db/changes.py).
+                        token = db_changes.current_batch.set(turn_batch)
+                        try:
+                            result = await execute_brain_tool(tool, args=args, user_id=user_id)
+                        finally:
+                            db_changes.current_batch.reset(token)
+                        if tool in ("brain.create_row", "brain.update_row"):
+                            result["change_batch"] = turn_batch.id
                 except note_tools.NoteOpError as e:
                     _answer(slot, f"NOT DONE, the note is unchanged: {e} Fix it and call the tool again.")
                     yield _ev({"type": "tool_denied", "id": slot["id"], "tool": tool,

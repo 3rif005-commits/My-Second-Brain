@@ -19,6 +19,7 @@ from models.database import QueryRequest
 from services import privacy
 from services.database import get_supabase
 from services.db import rows as rows_service
+from services.db import changes as changes_service
 from services.db.connection import get_pool
 from services.db.properties.base import REGISTRY
 from services.db.properties.choice import SelectOption, StatusOption
@@ -802,9 +803,12 @@ async def _create_row(args: dict[str, Any], user_id: str) -> dict[str, Any]:
                 raise ValueError(f"property {key!r}: {exc}") from exc
             wrapped[key] = {"type": prop_type, prop_type: coerced}
 
-        result = await rows_service.create_row_core(
-            conn, user_id, data_source_id, properties=wrapped
-        )
+        # Logged for undo when the agent turn has a change batch (services/db/changes.py).
+        async with conn.transaction():
+            await changes_service.open_batch(conn)
+            result = await rows_service.create_row_core(
+                conn, user_id, data_source_id, properties=wrapped
+            )
     # Fix 4.3 (task-50, M14 combined review): best-effort, non-fatal property-preamble
     # refresh -- see `services/indexer.py`'s `try_index_note` docstring.
     try_index_note(result.id, user_id)
@@ -853,9 +857,12 @@ async def _update_row(args: dict[str, Any], user_id: str) -> dict[str, Any]:
             wrapped_value = {"type": prop_row["type"], prop_row["type"]: coerced}
 
         try:
-            result = await rows_service.update_row_property_core(
-                conn, user_id, data_source_id, note_id, property_key, wrapped_value
-            )
+            # Logged for undo when the agent turn has a change batch (services/db/changes.py).
+            async with conn.transaction():
+                await changes_service.open_batch(conn)
+                result = await rows_service.update_row_property_core(
+                    conn, user_id, data_source_id, note_id, property_key, wrapped_value
+                )
         except (
             rows_service.PropertyNotFoundError,
             rows_service.RowNotFoundError,
