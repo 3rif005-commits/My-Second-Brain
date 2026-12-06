@@ -202,3 +202,15 @@ async def test_old_rows_with_option_codes_are_repaired_once(pm, db_conn, test_us
     props = await db_conn.fetchval("SELECT properties FROM db_row_props WHERE data_source_id = $1", w["data_source_id"])
     assert props[w["keys"]["Status"]]["select"] == "To do"
     assert (await setup.get_layout(db_conn, test_user))["Work"]["select_names"] is True
+
+
+async def test_new_rows_in_a_proposed_project_are_proposals(pm, db_conn, test_user):
+    await pm("pm.update", {"why": "kick-off", "changes": [
+        {"in": "Projects", "set": {"Name": "Leak PoC", "Status": "Proposed"}}]})
+    await pm("pm.update", {"why": "kick-off", "changes": [
+        {"in": "Work", "set": {"Name": "M1 Data", "Kind": "Milestone"}},
+        {"in": "Risks", "set": {"Name": "No L-band data → weak results"}}]})
+    from services.pm import check, setup
+    space = await check.load_space(db_conn, test_user, await setup.get_layout(db_conn, test_user))
+    assert [w.get("Status") for w in space["Work"]] == ["Proposed"]
+    assert [r.get("Status") for r in space["Risks"]] == ["Proposed"]

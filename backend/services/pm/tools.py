@@ -430,6 +430,13 @@ async def _update(conn, user_id, args, user_text, today, *, asking: bool = False
                     f"No row called \"{c['row']}\" in {db}. \"row\" only names a row that already exists. "
                     f"To ADD it, leave out \"row\" and put the name in \"set\": "
                     f"{{\"in\": \"{db}\", \"set\": {{\"Name\": \"{c['row']}\", ...}}}}")
+            # Anything new in a project that is still a proposal is a proposal too
+            # (live 2026-12-06: milestones landed as "To do" and skipped pm.accept).
+            if row is None and db in ("Work", "Risks") and "Status" not in values:
+                pn = values.get("Project")
+                target = ctx.find("Projects", pn) if isinstance(pn, str) and pn else default_project
+                if target is not None and target.get("Status") == "Proposed":
+                    values["Status"] = "Proposed"
             status_after = values.get("Status", row.get("Status") if row else None)
             if row is None and db == "Work" and "Status" not in values:
                 status_after = values["Status"] = "To do"
