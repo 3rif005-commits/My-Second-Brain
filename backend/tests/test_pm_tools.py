@@ -234,3 +234,14 @@ async def test_a_unique_short_name_finds_its_row(pm):
     assert res["done"]
     with pytest.raises(PmRefusal, match='Rows: .*"M2 SAR preprocessing"'):
         await pm("pm.update", {"why": "x", "changes": [{"in": "Work", "row": "M9", "set": {"Notes": "x"}}]}, "go")
+
+
+async def test_the_user_is_always_me_in_people(pm):
+    await _project(pm)
+    res = await pm("pm.update", {"why": "x", "quote": "I own it", "changes": [
+        {"in": "Work", "set": {"Name": "C", "Owner": "Project Owner (user)"}}]}, "add C, I own it")
+    assert not any("Added to People" in d for d in res["done"]), res
+    with pytest.raises(PmRefusal):   # no second person was made
+        await pm("pm.update", {"why": "x", "changes": [{"in": "People", "row": "Project Owner (user)", "set": {"Role": "x"}}]}, "go")
+    from services.pm import tools as t
+    assert t._is_the_user("Project Owner (user)") and t._is_the_user("me") and not t._is_the_user("Karim")

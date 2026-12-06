@@ -516,12 +516,23 @@ def _summary(values: dict[str, Any], lead: str = " — ") -> str:
     return lead + ", ".join(f"{k}: {v}" for k, v in values.items() if k != "Name")
 
 
+def _is_the_user(name: str) -> bool:
+    """The user, however the model names them (live 2026-12-06: "Project Owner (user)"
+    became a second person next to "Me")."""
+    n = re.sub(r"[^a-z ]", " ", name.lower())
+    n = " ".join(n.split())
+    return n in {"me", "i", "myself", "user", "the user", "you", "project owner", "project lead",
+                 "project owner user", "owner", "self"} or n.endswith(" user")
+
+
 async def _set_links(ctx: _Ctx, db: str, row: pm_check.Item, links: dict[str, Any]) -> None:
     for field, value in links.items():
         names = value if isinstance(value, list) else [value] if value not in (None, "") else []
         target = ctx.targets[db][field]
         ids = []
         for n in names:
+            if target == "People" and _is_the_user(str(n)):
+                n = pm_setup.ME
             hit = ctx.find(target, str(n))
             if hit is None and target == "People":
                 person = await rows_service.create_row_core(
