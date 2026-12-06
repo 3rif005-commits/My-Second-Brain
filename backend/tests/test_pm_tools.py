@@ -214,3 +214,23 @@ async def test_new_rows_in_a_proposed_project_are_proposals(pm, db_conn, test_us
     space = await check.load_space(db_conn, test_user, await setup.get_layout(db_conn, test_user))
     assert [w.get("Status") for w in space["Work"]] == ["Proposed"]
     assert [r.get("Status") for r in space["Risks"]] == ["Proposed"]
+
+
+async def test_unknown_field_on_an_existing_row_is_refused_not_crashed(pm):
+    await _project(pm)
+    with pytest.raises(PmRefusal, match='Projects has no field "End date". Fields: .*Target end'):
+        await pm("pm.update", {"why": "x", "quote": "end date 4 February",
+                               "changes": [{"in": "Projects", "row": "Leak PoC", "set": {"End date": "2027-02-04"}}]},
+                 "end date 4 February")
+
+
+async def test_a_unique_short_name_finds_its_row(pm):
+    await _project(pm)
+    await pm("pm.update", {"why": "x", "changes": [
+        {"in": "Work", "set": {"Name": "M1 Pilot area & data", "Kind": "Milestone"}},
+        {"in": "Work", "set": {"Name": "M2 SAR preprocessing", "Kind": "Milestone"}}]}, "add milestones")
+    res = await pm("pm.update", {"why": "x", "quote": "M1 by 24 December 2026", "changes": [
+        {"in": "Work", "row": "M1", "set": {"Due": "2026-12-24"}}]}, "M1 by 24 December 2026")
+    assert res["done"]
+    with pytest.raises(PmRefusal, match='Rows: .*"M2 SAR preprocessing"'):
+        await pm("pm.update", {"why": "x", "changes": [{"in": "Work", "row": "M9", "set": {"Notes": "x"}}]}, "go")

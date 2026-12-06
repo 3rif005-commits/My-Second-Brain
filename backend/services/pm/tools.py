@@ -217,6 +217,13 @@ class _Ctx:
             if it.id == name:
                 return it
         hits = [it for it in self.items(db) if _norm(it.title) == _norm(name)]
+        if not hits:
+            # "M1" for "M1 Pilot area & data acquisition" (live 2026-12-06): a short
+            # name is fine when exactly one row starts with it.
+            hits = [it for it in self.items(db) if _norm(it.title).startswith(_norm(name) + " ")]
+            if len(hits) > 1:
+                raise PmRefusal(f"\"{name}\" could be " + ", ".join(f'"{h.title}"' for h in hits[:6])
+                                + ". Use the full name.")
         if len(hits) > 1 and project is not None:
             hits = [h for h in hits if project.id in h.links.get("Project", [])] or hits
         if len(hits) > 1:
@@ -427,7 +434,9 @@ async def _update(conn, user_id, args, user_text, today, *, asking: bool = False
             row = ctx.find(db, c["row"], project=default_project) if c.get("row") else None
             if c.get("row") and row is None:
                 raise PmRefusal(
-                    f"No row called \"{c['row']}\" in {db}. \"row\" only names a row that already exists. "
+                    f"No row called \"{c['row']}\" in {db}. Rows: "
+                    + ", ".join(f'"{x.title}"' for x in ctx.items(db)[:12]) + ". "
+                    f"\"row\" only names a row that already exists. "
                     f"To ADD it, leave out \"row\" and put the name in \"set\": "
                     f"{{\"in\": \"{db}\", \"set\": {{\"Name\": \"{c['row']}\", ...}}}}")
             # Anything new in a project that is still a proposal is a proposal too
@@ -443,6 +452,8 @@ async def _update(conn, user_id, args, user_text, today, *, asking: bool = False
             proposal = _norm(str(status_after or "")) == "proposed"
 
             for field in list(values):
+                if field != "Name" and field not in ctx.types[db]:
+                    ctx.wrap(db, field, values[field])      # refuses, listing the real fields
                 if (db, field) in ACCEPT_ONLY:
                     raise PmRefusal(f"\"{field}\" is set by pm.accept when the user accepts the plan.")
                 needs_words = (db, field) in ALWAYS_GROUNDED or ((db, field) in GROUNDED and not proposal)
