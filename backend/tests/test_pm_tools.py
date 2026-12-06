@@ -245,3 +245,10 @@ async def test_the_user_is_always_me_in_people(pm):
         await pm("pm.update", {"why": "x", "changes": [{"in": "People", "row": "Project Owner (user)", "set": {"Role": "x"}}]}, "go")
     from services.pm import tools as t
     assert t._is_the_user("Project Owner (user)") and t._is_the_user("me") and not t._is_the_user("Karim")
+
+
+async def test_status_lists_rows_by_exact_name_with_owner(pm):
+    await _project(pm)
+    await pm("pm.update", {"why": "x", "changes": [{"in": "Work", "set": {"Name": "Download scenes"}}]}, "add it")
+    rows = (await pm("pm.status", {}))["rows"]["Work"]
+    assert rows == [{"name": "Download scenes", "status": "To do", "owner": "Me"}]

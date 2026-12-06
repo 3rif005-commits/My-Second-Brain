@@ -389,7 +389,26 @@ async def _status(conn, user_id, args, today) -> dict[str, Any]:
                                 and d.updated and d.updated.date() >= week_ago],
         "days_slipped": sum(max(0, (t.get("Due") - t.get("Baseline due")).days) for t in tasks
                             if t.get("Due") and t.get("Baseline due")),
+        # Every row by its exact name (live 2026-12-06: with counts only, the model
+        # guessed task and risk names to set owners and missed).
+        "rows": {"Work": [_row_line(ctx, w) for w in work[:ROWS_SHOWN]],
+                 "Risks": [_row_line(ctx, r) for r in mine("Risks")[:ROWS_SHOWN]]},
     }
+
+
+ROWS_SHOWN = 40
+
+
+def _row_line(ctx: _Ctx, it: pm_check.Item) -> dict[str, Any]:
+    people = {p.id: p.title for p in ctx.items("People")}
+    out: dict[str, Any] = {"name": it.title, "status": it.get("Status")}
+    if it.get("Kind") == "Milestone":
+        out["kind"] = "Milestone"
+    if it.get("Due"):
+        out["due"] = it.get("Due").isoformat()
+    owners = [people[i] for i in it.links.get("Owner", []) if i in people]
+    out["owner"] = ", ".join(owners) or None
+    return out
 
 
 SHAPE = ('Each change is an object: {"in": "Work", "set": {"Name": "Write the survey", "Due": "2026-12-20"}} '
