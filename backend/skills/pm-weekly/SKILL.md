@@ -6,7 +6,7 @@ auto: false
 confirm: false
 priority: 6
 icon: 📊
-tools: [pm.check, pm.status, pm.update, pm.ask, pm.undo]
+tools: [pm.check, pm.status, pm.update, pm.ask, pm.accept, pm.undo]
 ---
 
 1. Call pm.status and pm.check. Every number and colour in the report comes from them.

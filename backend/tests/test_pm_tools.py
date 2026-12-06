@@ -252,3 +252,15 @@ async def test_status_lists_rows_by_exact_name_with_owner(pm):
     await pm("pm.update", {"why": "x", "changes": [{"in": "Work", "set": {"Name": "Download scenes"}}]}, "add it")
     rows = (await pm("pm.status", {}))["rows"]["Work"]
     assert rows == [{"name": "Download scenes", "status": "To do", "owner": "Me"}]
+
+
+async def test_leaving_proposed_needs_pm_accept(pm):
+    await pm("pm.update", {"why": "kick-off", "changes": [
+        {"in": "Projects", "set": {"Name": "Leak PoC", "Status": "Proposed"}},
+        {"in": "Work", "set": {"Name": "Pick city"}}]})
+    with pytest.raises(PmRefusal, match="pm.accept"):
+        await pm("pm.update", {"why": "x", "quote": "accept", "changes": [
+            {"in": "Work", "row": "Pick city", "set": {"Status": "To do"}}]}, "accept")
+    with pytest.raises(PmRefusal, match="pm.accept"):
+        await pm("pm.update", {"why": "x", "quote": "accept", "changes": [
+            {"in": "Projects", "row": "Leak PoC", "set": {"Status": "Active"}}]}, "accept")

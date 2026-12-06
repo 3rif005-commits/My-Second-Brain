@@ -470,6 +470,14 @@ async def _update(conn, user_id, args, user_text, today, *, asking: bool = False
                 status_after = values["Status"] = "To do"
             proposal = _norm(str(status_after or "")) == "proposed"
 
+            if row is not None and row.get("Status") == "Proposed" and "Status" in values \
+                    and _norm(str(values["Status"])) not in ("proposed", "dropped"):
+                raise PmRefusal("This is still a proposal. Only pm.accept makes the plan real "
+                                "(it also saves the baseline dates): call pm.accept with the user's words.")
+            if db == "Projects" and row is not None and row.get("Status") == "Proposed" \
+                    and _norm(str(values.get("Status", ""))) == "active":
+                raise PmRefusal("This project is still a proposal. Call pm.accept with the user's words "
+                                "to make it Active; it also accepts its work and risks.")
             for field in list(values):
                 if field != "Name" and field not in ctx.types[db]:
                     ctx.wrap(db, field, values[field])      # refuses, listing the real fields
@@ -513,7 +521,15 @@ async def _update(conn, user_id, args, user_text, today, *, asking: bool = False
                 made = await rows_service.create_row_core(
                     conn, user_id, ctx.layout[db]["data_source_id"], title=str(name)[:200], properties=props)
                 row = pm_check.Item(made.id, db, str(name))
+                # Its choices, so later changes in the same call see them (a new
+                # project's "Proposed" makes its new work proposals too).
+                for f in values:
+                    w = props.get(ctx.layout[db]["keys"][f])
+                    if isinstance(w, dict) and w.get("type") == "select":
+                        row.props[f] = w["select"]
                 ctx.space.setdefault(db, []).append(row)
+                if db == "Projects" and default_project is None:
+                    default_project = row          # the rest of this call belongs to it
                 ctx.receipt.append(f'Added to {db}: "{name}"' + _summary(values))
             else:
                 for f, v in values.items():
