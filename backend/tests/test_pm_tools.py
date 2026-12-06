@@ -171,3 +171,34 @@ async def test_wrong_shapes_are_refused_with_the_right_shape(pm):
         await pm("pm.update", {"why": "x", "changes": [{"in": "Projects", "row": "Leak PoC", "set": {}}]}, "go")
     with pytest.raises(PmRefusal, match="Change 1 is not in the right shape"):
         await pm("pm.update", {"why": "x", "changes": ["add a task"]}, "go")
+
+
+async def test_choices_are_stored_by_name_as_the_app_shows_them(pm, db_conn, test_user):
+    await _project(pm)
+    await pm("pm.update", {"why": "x", "changes": [{"in": "Work", "set": {"Name": "C", "Priority": "now"}}]}, "add C")
+    from services.pm import setup
+    w = (await setup.get_layout(db_conn, test_user))["Work"]
+    props = await db_conn.fetchval(
+        "SELECT p.properties FROM db_row_props p JOIN notes n ON n.id = p.note_id "
+        "WHERE p.data_source_id = $1 AND n.title = 'C'", w["data_source_id"])
+    assert props[w["keys"]["Priority"]]["select"] == "Now"
+    assert props[w["keys"]["Status"]]["select"] == "To do"
+
+
+async def test_old_rows_with_option_codes_are_repaired_once(pm, db_conn, test_user):
+    await _project(pm)
+    await pm("pm.update", {"why": "x", "changes": [{"in": "Work", "set": {"Name": "C"}}]}, "add C")
+    from services.pm import setup
+    layout = await setup.get_layout(db_conn, test_user)
+    w = layout["Work"]
+    code = w["options"]["Status"]["To do"]
+    # Make it look like a row written before the fix.
+    await db_conn.execute(
+        "UPDATE db_row_props SET properties = jsonb_set(properties, $1::text[], to_jsonb($2::text)) "
+        "WHERE data_source_id = $3", [w["keys"]["Status"], "select"], code, w["data_source_id"])
+    del layout["Work"]["select_names"]
+    await db_conn.execute("UPDATE pm_spaces SET layout = $1 WHERE user_id = $2", layout, test_user)
+    assert (await pm("pm.status", {}))["tasks"]["To do"] == 1     # read either way, then repaired
+    props = await db_conn.fetchval("SELECT properties FROM db_row_props WHERE data_source_id = $1", w["data_source_id"])
+    assert props[w["keys"]["Status"]]["select"] == "To do"
+    assert (await setup.get_layout(db_conn, test_user))["Work"]["select_names"] is True

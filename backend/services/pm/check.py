@@ -86,7 +86,8 @@ def _plain(wrapper: Any, options_by_id: dict[str, str]) -> Any:
     t = wrapper.get("type")
     v = wrapper.get(t)
     if t in ("select", "status"):
-        return options_by_id.get(v) if isinstance(v, str) else None
+        # The app stores a choice by its NAME; old PM rows held the option code.
+        return options_by_id.get(v, v) if isinstance(v, str) else None
     if t == "date":
         start = (v or {}).get("start") if isinstance(v, dict) else None
         if not start:

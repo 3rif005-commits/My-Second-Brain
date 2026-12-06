@@ -257,7 +257,8 @@ class _Ctx:
             return {"type": "rich_text", "rich_text": text}
         if t == "select":
             options = self.layout[db]["options"].get(field, {})
-            match = next((oid for oname, oid in options.items() if _norm(oname) == _norm(str(value))), None)
+            # Stored by NAME, as the app's own select cells do (SelectCell shows the value as is).
+            match = next((oname for oname in options if _norm(oname) == _norm(str(value))), None)
             if match is None:
                 raise PmRefusal(f"{field} can be: " + ", ".join(options) + f". Not \"{value}\".")
             return {"type": "select", "select": match}
@@ -281,6 +282,8 @@ async def _context(conn: asyncpg.Connection, user_id: str, *, create: bool) -> _
     layout = await (pm_setup.ensure_space(conn, user_id) if create else pm_setup.get_layout(conn, user_id))
     if layout is None:
         return None
+    if not layout["Work"].get("select_names"):
+        layout = await pm_setup.repair_select_codes(conn, user_id, layout)
     ctx = _Ctx(conn, user_id, layout)
     await ctx.load()
     return ctx

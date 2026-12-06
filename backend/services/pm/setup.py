@@ -101,6 +101,7 @@ async def ensure_space(conn: asyncpg.Connection, user_id: str) -> dict[str, Any]
         if layout is not None:
             return layout
         layout = await _build(conn, user_id)
+        layout["Work"]["select_names"] = True
         await conn.execute(
             "INSERT INTO pm_spaces (user_id, layout) VALUES ($1, $2)", user_id, layout
         )
@@ -113,6 +114,54 @@ async def ensure_space(conn: asyncpg.Connection, user_id: str) -> dict[str, Any]
                         people["keys"]["Role"]: {"type": "rich_text", "rich_text": "Project lead"}},
             trigger_automations=False,
         )
+    return layout
+
+
+async def repair_select_codes(conn: asyncpg.Connection, user_id: str, layout: dict[str, Any]) -> dict[str, Any]:
+    """Rows written before 2026-12-06 held a choice's option CODE; the app shows
+    and filters choices by NAME. Rewrite those values to names, in the rows and
+    in the change log (so undo still sees the rows as the agent left them).
+    Runs once per user; the layout remembers it."""
+    code_to_name: dict[str, dict[str, str]] = {}      # property key -> {code: name}
+    sources = []
+    for db, spec in layout.items():
+        if not isinstance(spec, dict) or "data_source_id" not in spec:
+            continue
+        sources.append(spec["data_source_id"])
+        for field, opts in spec.get("options", {}).items():
+            code_to_name[spec["keys"][field]] = {oid: oname for oname, oid in opts.items()}
+
+    def fix(props: Any) -> tuple[Any, bool]:
+        if not isinstance(props, dict):
+            return props, False
+        changed = False
+        out = dict(props)
+        for key, codes in code_to_name.items():
+            w = out.get(key)
+            if isinstance(w, dict) and w.get("select") in codes:
+                out[key] = {**w, "select": codes[w["select"]]}
+                changed = True
+        return out, changed
+
+    async with conn.transaction():
+        for r in await conn.fetch(
+            "SELECT note_id, properties FROM db_row_props WHERE user_id = $1 AND data_source_id = ANY($2::uuid[])",
+            user_id, sources,
+        ):
+            new, changed = fix(r["properties"])
+            if changed:
+                await conn.execute("UPDATE db_row_props SET properties = $1 WHERE note_id = $2 AND user_id = $3",
+                                   new, r["note_id"], user_id)
+        for r in await conn.fetch(
+            "SELECT id, old, new FROM db_change_log WHERE user_id = $1 AND kind = 'props' "
+            "AND data_source_id = ANY($2::uuid[])", user_id, sources,
+        ):
+            old, a = fix(r["old"])
+            new, b = fix(r["new"])
+            if a or b:
+                await conn.execute("UPDATE db_change_log SET old = $1, new = $2 WHERE id = $3", old, new, r["id"])
+        layout = {**layout, "Work": {**layout["Work"], "select_names": True}}
+        await conn.execute("UPDATE pm_spaces SET layout = $1, updated_at = now() WHERE user_id = $2", layout, user_id)
     return layout
 
 
