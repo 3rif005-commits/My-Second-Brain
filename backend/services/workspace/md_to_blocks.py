@@ -30,6 +30,8 @@ from __future__ import annotations
 import html
 import re
 
+from services.workspace.skill_html import inline_math
+
 CALLOUT_TYPES = {
     "overview": "OVERVIEW", "note": "NOTE", "tip": "TIP",
     "important": "IMPORTANT", "warning": "WARNING", "caution": "CAUTION",
@@ -236,7 +238,9 @@ def markdown_to_html(md: str) -> str:
             out.append("</details>")
         out.append("</div>")
 
-    return "\n".join(out)
+    # `$…$` mid-sentence → an inline formula, as on the HTML path. Without
+    # this a Markdown note showed every inline formula as raw `$…$` text.
+    return inline_math("\n".join(out))
 
 
 #: Appended to a note whose model ran out of output tokens. Rendered by the

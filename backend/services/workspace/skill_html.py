@@ -26,7 +26,6 @@ import html
 import json
 import re
 
-from services.workspace.synthesis import _strip_fences
 
 # The same delimiter rules as the editor's paste path (notionPaste.ts
 # INLINE_MATH): no space just inside either `$`, no `$` or newline within, and
@@ -510,6 +509,7 @@ _STRAY_DIVIDER = re.compile(r"(<h[12][^>]*>.*?</h[12]>\s*)<hr\s*/?>", re.IGNOREC
 
 def finish(answer: str) -> str:
     """The model's answer → the HTML the editor applies."""
+    from services.workspace.synthesis import _strip_fences  # synthesis → md_to_blocks → here
     doc = _EMBED_ATTR.sub("", _strip_fences(answer))
     # A divider separates two questions; right under a title it separates nothing.
     doc = _STRAY_DIVIDER.sub(r"\1", doc)

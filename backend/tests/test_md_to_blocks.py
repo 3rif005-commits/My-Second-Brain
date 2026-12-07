@@ -138,3 +138,20 @@ def test_code_fence_becomes_a_code_block_kept_exactly():
 
 def test_an_unclosed_code_fence_still_closes():
     assert markdown_to_html("```\nx = 1").endswith('<pre><code class="language-text">x = 1</code></pre>')
+
+
+def test_inline_dollar_maths_becomes_an_inline_formula():
+    """A study guide written in Markdown showed every `$…$` mid-sentence as
+    raw text (live, 2026-12-07); only `$$…$$` lines rendered."""
+    out = markdown_to_html(r"- **Rows of $\mathbf{G}(s)$:** Correspond to outputs ($y_i$), "
+                           r"a $p \times m$ matrix costing $5 to $10.")
+    assert 'data-inline-content-type="inlineMath" data-latex="\\mathbf{G}(s)"' in out
+    assert 'data-latex="y_i"' in out
+    assert 'data-latex="p \\times m"' in out
+    assert "$5 to $10" in out                     # prices stay text
+    assert "$" not in out.replace("$5 to $10", "")
+
+
+def test_dollars_in_code_stay_text():
+    out = markdown_to_html("Run `echo $HOME$` then\n\n```sh\nprice=$a$\n```")
+    assert "inlineMath" not in out
