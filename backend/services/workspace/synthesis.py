@@ -339,6 +339,19 @@ def _complete(prompt: str, video_urls: list[str], has_text: bool,
               markdown: bool = False,
               sources: list[dict] | None = None,
               method: str | None = None, focus: str = "") -> str:
+    """The study guide's HTML, every `$…$` in a sentence an inline formula:
+    the model writes them on every path below, and none of them converted
+    them (raw `$G(s)$` text, live 2026-12-07)."""
+    from services.workspace.skill_html import inline_math
+    return inline_math(_complete_raw(prompt, video_urls, has_text, user_id, figures,
+                                     markdown, sources, method, focus))
+
+
+def _complete_raw(prompt: str, video_urls: list[str], has_text: bool,
+                  user_id: str, figures: list[dict] | None = None,
+                  markdown: bool = False,
+                  sources: list[dict] | None = None,
+                  method: str | None = None, focus: str = "") -> str:
     """Text path, or the Gemini-native video path when a source has no
     transcript (same capability routing the per-resource summary used)."""
     if video_urls:

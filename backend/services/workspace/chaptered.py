@@ -146,7 +146,10 @@ def _write_chapter(n: int, outline: dict, sources: list[dict], user_id: str,
     html = _strip_fences(complete_with_fallback(
         "summarize_text", user_id, synthesis_messages(prompt),
         max_tokens=OUTPUT_CAP, validate=_looks_like_a_chapter))
-    return _H1.sub("", html).strip(), last_call_truncated()
+    # `$…$` in a sentence → an inline formula; left alone it showed as raw
+    # `$G(s)$` text in every study-guide chapter (live, 2026-12-07).
+    from services.workspace.skill_html import inline_math
+    return inline_math(_H1.sub("", html).strip()), last_call_truncated()
 
 
 def synthesize_chaptered(sources: list[dict], user_id: str,

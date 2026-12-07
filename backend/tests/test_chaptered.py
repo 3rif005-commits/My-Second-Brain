@@ -105,3 +105,14 @@ def test_a_cut_off_chapter_marks_the_guide_as_cut_off():
         assert last_call_truncated()
     finally:
         _last_stop.reset(token)                 # never leak into later tests
+
+
+def test_inline_dollar_maths_in_a_chapter_becomes_an_inline_formula():
+    """Every `$…$` in a study-guide chapter showed as raw text (live, 2026-12-07)."""
+    written = ("<h2>TFM</h2><blockquote><p><strong>TFM:</strong> The matrix $G(s)$ maps "
+               "$u(s)$ to $y(s)$; element $g_{ij}(s)$ links input $j$ to output $i$.</p></blockquote>")
+    plan = chaptered._checked(PLAN, SOURCES)
+    with patch("services.ai.router.complete_with_fallback", return_value=written):
+        html, _ = chaptered._write_chapter(1, plan, SOURCES, "u", False)
+    assert 'data-latex="G(s)"' in html and 'data-latex="g_{ij}(s)"' in html
+    assert "$" not in html

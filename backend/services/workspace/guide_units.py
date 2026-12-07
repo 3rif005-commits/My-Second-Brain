@@ -850,8 +850,9 @@ def _write_section(outline: dict, n: int, title: str, pages: dict[int, set[int]]
     html = _strip_fences(complete_with_fallback(
         "summarize_text", user_id, synthesis_messages(prompt), max_tokens=OUTPUT_CAP,
         validate=lambda h: bool(h) and "<h3" in h.lower() and len(h) >= 200))
+    from services.workspace.skill_html import inline_math
     html = re.sub(r"<h2\b[^>]*>.*?</h2>", "", _H1.sub("", html), flags=re.I | re.S).strip()
-    return html, last_call_truncated()
+    return inline_math(html), last_call_truncated()
 
 
 @privacy.reads_note
