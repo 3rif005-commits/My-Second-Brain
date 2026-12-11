@@ -2,6 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { ProjectMarker } from "./ProjectMarker";
+import { ProjectDocument } from "./ProjectPageView";
 import { NoteStarters } from "./SessionChrome";
 import type { ProjectState } from "@/lib/projectWorkspace";
 
@@ -47,5 +48,19 @@ describe("NoteStarters", () => {
     expect(onProject).toHaveBeenCalled();
     rerender(<NoteStarters jobs={[]} sourceCount={1} onJob={() => {}} onWrite={() => {}} />);
     expect(screen.queryByRole("button", { name: /Start a project/ })).toBeNull();
+  });
+});
+
+describe("ProjectDocument", () => {
+  it("heads the workspace note with where the project is and what to answer, then My notes", async () => {
+    const onAsk = vi.fn();
+    render(<ProjectDocument state={STATE} pages={[]} onAsk={onAsk} />);
+    const doc = screen.getByLabelText("Project document");
+    expect(doc.textContent).toContain("Initiation · step 2 of 3: Landscape and benchmarks");
+    expect(doc.textContent).toContain("Next: Read the draft");
+    expect(doc.textContent).toContain("The charter appears here");
+    expect(screen.getByRole("heading", { name: "My notes" })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: /Answer in the AI panel/ }));
+    expect(onAsk).toHaveBeenCalled();
   });
 });

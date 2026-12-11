@@ -1,6 +1,7 @@
 // A workspace can be a project (2026-12-11): its home note is the project's
 // Workspace, the project agents work in its AI panel, and the pages they build
-// from the records (charter, plan, status, closeout) open as read-only tabs.
+// from the records (charter, plan, status, closeout) are shown read-only at the
+// top of that note, above the user's own "My notes".
 // Backend: GET /notes/{id}/project and GET /sessions/projects (services/pm/tools.py).
 
 export type ProjectPhase = "Initiate" | "Plan" | "Execute" | "Close";

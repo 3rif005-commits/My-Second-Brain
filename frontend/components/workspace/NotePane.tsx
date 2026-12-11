@@ -90,6 +90,9 @@ interface NotePaneProps {
   follow?: boolean;
   /** Shown under the editor while the note is empty: the session's first steps. */
   starters?: (focusEditor: () => void) => React.ReactNode;
+  /** Shown between the title and the editor: a project workspace's document,
+   *  read-only, above the user's own writing. */
+  aboveEditor?: React.ReactNode;
 }
 
 function getPlainText(blocks: AnyBlock[]): string {
@@ -111,7 +114,7 @@ function normalize(s: string): string {
 export function NotePane({
   note, sources, activeSourceId, onJump, actionSinkRef,
   positionSinkRef, applyRef, onApplied, onSavingChange, extraSlashItems, onPassages,
-  follow = true, starters,
+  follow = true, starters, aboveEditor,
 }: NotePaneProps) {
   const [anchors, setAnchors] = useState<NoteAnchor[]>([]);
   const [ingestHtml, setIngestHtml] = useState<string | undefined>();
@@ -787,6 +790,7 @@ export function NotePane({
             if (u.block_id) editorRef.current?.scrollToBlock(u.block_id);
             setOpenUnit(u.key);
           }} />
+          {aboveEditor}
           <BlockEditor
             ref={editorRef}
             noteId={note.id}

@@ -31,8 +31,8 @@ import { OpenPicker, type PickerItem } from "./OpenPicker";
 import { NoteStarters, SessionMenu } from "./SessionChrome";
 import { FloatingTab } from "./FloatingTab";
 import { ProjectMarker } from "./ProjectMarker";
-import { ProjectPageView } from "./ProjectPageView";
-import { PM_CHANGED_EVENT, fetchProjectState, pageIds, type ProjectState } from "@/lib/projectWorkspace";
+import { ProjectDocument, ProjectPageView, pageAnchor, type DocPage } from "./ProjectPageView";
+import { PAGE_ORDER, PM_CHANGED_EVENT, fetchProjectState, pageIds, type ProjectState } from "@/lib/projectWorkspace";
 import { WritingTargetContext } from "./writingTarget";
 import type { Passage } from "./viewers/passageMarks";
 import { useSynthesis } from "./useSynthesis";
@@ -370,58 +370,67 @@ export function WorkspaceShell({ noteId }: WorkspaceShellProps) {
     setProjectLoaded(true);
     return st;
   }, [noteId]);
+  // The project's pages, shown at the top of the workspace note: fetched with
+  // the project, and again after each change the AI panel makes (once per burst:
+  // one answer can make several changes). A page whose content changed remounts.
+  const loadPages = useCallback(async (st: ProjectState | null) => {
+    for (const id of pageIds(st)) {
+      const n = await fetch(`/api/notes/${id}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      if (!n) continue;
+      const next = { id, title: n.title ?? "Untitled", content: n.content ?? [] };
+      const before = otherNotesRef.current[id];
+      if (before && before.title === next.title
+        && JSON.stringify(before.content) === JSON.stringify(next.content)) continue;
+      otherNotesRef.current = { ...otherNotesRef.current, [id]: next };
+      setOtherNotes((m) => ({ ...m, [id]: next }));
+      setPageRev((v) => ({ ...v, [id]: (v[id] ?? 0) + 1 }));
+    }
+  }, []);
   useEffect(() => {
     projectFor.current = noteId;
     setProject(null);
     setProjectLoaded(false);
-    void loadProject();
-  }, [noteId, loadProject]);
+    void loadProject().then(loadPages);
+  }, [noteId, loadProject, loadPages]);
 
-  // The AI panel changed the project: reload the marker and the pages (once per
-  // burst: one answer can make several changes).
   useEffect(() => {
     if (!noteId) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const refresh = () => {
       if (timer) clearTimeout(timer);
-      timer = setTimeout(async () => {
-        const st = await loadProject();
-        for (const id of pageIds(st)) {
-          const n = await fetch(`/api/notes/${id}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
-          if (!n) continue;
-          const next = { id, title: n.title ?? "Untitled", content: n.content ?? [] };
-          const before = otherNotesRef.current[id];
-          if (before && before.title === next.title
-            && JSON.stringify(before.content) === JSON.stringify(next.content)) continue;
-          setOtherNotes((m) => ({ ...m, [id]: next }));
-          setPageRev((v) => ({ ...v, [id]: (v[id] ?? 0) + 1 }));
-        }
-      }, 400);
+      timer = setTimeout(() => { void loadProject().then(loadPages); }, 400);
     };
     window.addEventListener(PM_CHANGED_EVENT, refresh);
     return () => {
       window.removeEventListener(PM_CHANGED_EVENT, refresh);
       if (timer) clearTimeout(timer);
     };
-  }, [noteId, loadProject]);
+  }, [noteId, loadProject, loadPages]);
 
-  // A page the project gets joins the workspace once; the current phase's page
-  // opens beside the note (the others wait in the picker and in the marker).
+  // The pages live in the workspace note now, not in tabs: a page tab left open
+  // by an earlier version of this screen is closed.
   useEffect(() => {
-    if (!lay || !project?.project || !noteId) return;
-    const fresh = pageIds(project).filter((id) => id !== noteId && !lay.notes.includes(id));
-    if (!fresh.length) return;
-    const phasePage = project.pages?.[({ Initiate: "charter", Plan: "plan", Execute: "status", Close: "closeout" } as const)[project.project.phase]];
+    if (!lay || !project?.project) return;
+    const open = pageIds(project).filter((id) => id !== noteId && paneOf(lay, noteKey(id)) >= 0);
+    if (!open.length) return;
     setLay((l) => {
       if (!l) return l;
-      let next: SessionLayout = { ...l, notes: [...l.notes, ...fresh.filter((id) => !l.notes.includes(id))] };
-      if (phasePage && fresh.includes(phasePage)) {
-        next = openTab(next, noteKey(phasePage), "beside", stateMaxRef.current);
-        next = { ...next, target: l.target };     // a page is never where writing goes
-      }
-      return next;
+      let next = l;
+      for (const id of open) next = closeTab(next, noteKey(id));
+      return pagesRef.current.has(l.target) && noteId ? { ...next, target: noteId } : next;
     });
   }, [lay, project, noteId]);
+
+  /** The marker's page buttons: show the home note and scroll to that page. */
+  const showPage = useCallback((id: string) => {
+    if (!noteId) return;
+    setLay((l) => {
+      if (!l) return l;
+      const pane = paneOf(l, noteKey(noteId));
+      return pane >= 0 ? activate(l, pane, noteKey(noteId)) : openTab(l, noteKey(noteId), l.focus ?? 0, stateMaxRef.current);
+    });
+    setTimeout(() => document.getElementById(pageAnchor(id))?.scrollIntoView({ behavior: "smooth", block: "start" }), 80);
+  }, [noteId]);
 
   /** Where captures and AI results go: the note last worked in, never a page. */
   const writeTarget = useCallback((): string | null => {
@@ -866,6 +875,12 @@ export function WorkspaceShell({ noteId }: WorkspaceShellProps) {
     />
   );
 
+  const docPages: DocPage[] = PAGE_ORDER.flatMap((kind) => {
+    const id = project?.pages?.[kind];
+    const n = id ? otherNotes[id] : undefined;
+    return id && n ? [{ kind, id, blocks: n.content, rev: pageRev[id] ?? 0 }] : [];
+  });
+
   const renderTab = (key: string, shown: boolean) => {
     const k = parseKey(key);
     if (k.kind === "ask") return null;
@@ -918,10 +933,12 @@ export function WorkspaceShell({ noteId }: WorkspaceShellProps) {
           onSavingChange={setSaving}
           onPassages={(p) => setPassagesByNote((m) => (JSON.stringify(m[k.id]) === JSON.stringify(p) ? m : { ...m, [k.id]: p }))}
           follow={follow}
-          starters={home ? (focusEditor) => (
+          starters={home && !project?.project ? (focusEditor) => (
             <NoteStarters jobs={chatJobs} sourceCount={sources.length} onJob={askChat} onWrite={focusEditor}
-              onProject={project?.project ? undefined : startProject} />
+              onProject={startProject} />
           ) : undefined}
+          aboveEditor={home && project?.project
+            ? <ProjectDocument state={project} pages={docPages} onAsk={openAi} /> : undefined}
         />
       </div>
     );
@@ -969,7 +986,7 @@ export function WorkspaceShell({ noteId }: WorkspaceShellProps) {
           </button>
           {project?.project && (
             <ProjectMarker state={project} onAsk={openAi}
-              onOpenPage={(id) => openKey(noteKey(id), lay?.focus ?? 0, true)} />
+              onOpenPage={showPage} />
           )}
           <span className="shrink-0 text-xs text-ink-tertiary">
             <StatusNote saving={saving} saved={savedFlash} synthesizing={false} />
