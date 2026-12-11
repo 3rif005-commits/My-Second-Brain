@@ -9,6 +9,7 @@
 // to the page, attachments become its sources, results go into its editor.
 // One conversation follows the user across pages.
 import { useEffect, useRef, useState } from "react";
+import { PM_CHANGED_EVENT } from "@/lib/projectWorkspace";
 import { useRouter } from "next/navigation";
 import { usePreferences } from "@/app/providers";
 import {
@@ -714,6 +715,10 @@ export function Chat({ threadId: controlledThreadId, onThreadIdChange, onClose, 
               args: ev.args as Record<string, unknown>,
             }));
           } else if (ev.type === "tool_result") {
+            // A project agent changed records: the workspace's marker and pages follow.
+            if (typeof ev.tool === "string" && ev.tool.startsWith("pm.")) {
+              window.dispatchEvent(new CustomEvent(PM_CHANGED_EVENT));
+            }
             setItems((prev) => prev.map((it) =>
               it.kind === "tool" && it.id === (sameStep.get(ev.id as string) ?? ev.id)
                 ? { ...it, summary: ev.summary as string }

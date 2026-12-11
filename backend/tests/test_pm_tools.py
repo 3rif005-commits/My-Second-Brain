@@ -678,3 +678,94 @@ async def test_check_hands_over_the_results_still_to_review(pm):
     todo = (await pm("pm.check", {}))["to_review"]
     assert [r["row"][:2] for r in todo["results"]] == ["S1", "S2", "S3"]
     assert "GreenDesk" in todo["results"][0]["excerpt"] and todo["more_after_these"] == 0
+
+
+# ---------------------------------------------------------------------------
+# A project is a workspace (2026-12-11): the home note, its sources, the pages
+# ---------------------------------------------------------------------------
+
+async def _note(db_conn, user_id, title="Plant Pals work", text=""):
+    return str(await db_conn.fetchval(
+        "INSERT INTO notes (user_id, title, content, content_text) VALUES ($1, $2, '[]'::jsonb, $3) RETURNING id",
+        user_id, title, text))
+
+
+async def _source(db_conn, user_id, note_id, text, title="Proposal.pdf"):
+    rid = await db_conn.fetchval(
+        "INSERT INTO note_resources (note_id, user_id, kind, title, status) VALUES ($1, $2, 'pdf', $3, 'ready') "
+        "RETURNING id", note_id, user_id, title)
+    await db_conn.execute(
+        "INSERT INTO resource_chunks (resource_id, note_id, user_id, chunk_index, chunk_text, anchor_type) "
+        "VALUES ($1, $2, $3, 0, $4, 'page')", rid, note_id, user_id, text)
+
+
+@pytest_asyncio.fixture
+async def pm_in(db_conn, test_user):
+    """A pm.* call made from the AI panel of a workspace (its home note id)."""
+    with patch("services.pm.tools.get_pool", AsyncMock(return_value=_fake_pool(db_conn))):
+        async def call(workspace, tool, args, user_text="", today=TODAY):
+            token = changes.current_batch.set(changes.new_batch(why=user_text[:50]))
+            try:
+                return await tools.execute(tool, args, test_user, user_text=user_text, today=today,
+                                           workspace=workspace)
+            finally:
+                changes.current_batch.reset(token)
+                await db_conn.execute("SELECT set_config('app.change_batch', '', true)")
+        yield call
+
+
+async def test_a_project_started_in_a_workspace_is_that_workspace(pm_in, db_conn, test_user):
+    ws = await _note(db_conn, test_user)
+    await _source(db_conn, test_user, ws, PROPOSAL)
+    # made and given a fact from the workspace's PDF in one call
+    res = await pm_in(ws, "pm.update", {"why": "new project", "changes": [
+        {"in": "Projects", "set": {"Name": "Plant Pals"}},
+        {"in": "Projects", "row": "Plant Pals", "quote": "a monthly plant care service for our office customers",
+         "set": {"Goal": "A monthly plant care service for office customers"}}]},
+        "Start a project from the proposal in this workspace.")
+    assert res["pages"]["workspace"] == f"/brain/workspace/{ws}"
+    # "the project" in this workspace is that one, even with another live project around
+    other = await _note(db_conn, test_user, "Other work")
+    await pm_in(other, "pm.update", {"why": "new", "quote": "radar leaks", "changes": [
+        {"in": "Projects", "set": {"Name": "Leak PoC", "Goal": "Find radar leaks"}}]}, "New project Leak PoC: radar leaks")
+    out = await pm_in(ws, "pm.check", {})
+    assert out["project"] == "Plant Pals"
+    # the proposal PDF in the workspace is a source quotes may come from
+    q = "plants that die cost them money and make the office look bad"
+    await pm_in(ws, "pm.update", {"why": "case", "changes": [
+        {"in": "Projects", "row": "Plant Pals", "quote": q, "set": {"Business case": "Dead plants cost offices money."}}]},
+        "go on")
+    # one workspace, one project
+    with pytest.raises(PmRefusal, match="already the project"):
+        await pm_in(ws, "pm.update", {"why": "again", "changes": [{"in": "Projects", "set": {"Name": "Second"}}]},
+                    "start another project")
+
+
+async def test_a_project_started_in_chat_gets_its_own_workspace_note(pm, db_conn, test_user):
+    res = await _project(pm)
+    nid = res["pages"]["workspace"].rsplit("/", 1)[-1]
+    title = await db_conn.fetchval("SELECT title FROM notes WHERE id = $1 AND user_id = $2", nid, test_user)
+    assert title == "Leak PoC"
+    # rebuilt pages never overwrite it, and a second write keeps the same one
+    await pm("pm.update", {"why": "goal", "quote": "find leaks from radar", "changes": [
+        {"in": "Projects", "row": "Leak PoC", "set": {"Goal": "Find leaks from radar data"}}]},
+        "The goal: find leaks from radar")
+    p = (await _space(db_conn, test_user))["Projects"][0]
+    assert p.get("Workspace") == res["pages"]["workspace"]
+    assert await db_conn.fetchval("SELECT content_text FROM notes WHERE id = $1", nid) == ""
+
+
+async def test_workspace_state_shows_the_phase_the_steps_and_the_pages(db_conn, test_user, pm_in):
+    ws = await _note(db_conn, test_user)
+    with patch("services.pm.tools.get_pool", AsyncMock(return_value=_fake_pool(db_conn))):
+        assert (await tools.workspace_state(test_user, ws, TODAY)) == {"project": None}
+        await pm_in(ws, "pm.update", {"why": "new", "changes": [{"in": "Projects", "set": {"Name": "Plant Pals"}}]},
+                    "start a project")
+        st = await tools.workspace_state(test_user, ws, TODAY)
+        assert st["project"]["title"] == "Plant Pals" and st["project"]["phase"] == "Initiate"
+        assert st["next"]["key"] == "I.case" and st["next"]["n"] == 1 and st["next"]["of"] == len(st["steps"])
+        assert "charter" in st["pages"] and "Business case" in st["say"]
+        assert await tools.project_phase(test_user, "go on", workspace=ws) == "Initiate"
+        assert await tools.project_phase(test_user, "go on", workspace=await _note(db_conn, test_user)) is None
+        listed = await tools.project_workspaces(test_user)
+        assert [x["note_id"] for x in listed] == [ws] and listed[0]["phase"] == "Initiate"

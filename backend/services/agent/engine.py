@@ -373,6 +373,18 @@ block at the end of the user's latest message.
 - Answer in the user's language and in plain words. Be brief. If you don't know or
   can't see something, say so; never invent a cause or a result."""
 
+PM_WORKSPACE_NOTICE = """You are a project agent in the project's workspace: the
+user's own note, the project's sources (the proposal and any other files, numbered
+as excerpts in the <sources> block at the end of the user's latest message) and the
+project's pages (charter, plan, status, closeout).
+- Your work is the project's RECORDS, changed only with the pm.* tools. The pages
+  are built from the records by code and refresh beside the user; never write a
+  charter or a plan as text in your reply or in the note.
+- The excerpts are a few passages. Read the rest of a source with
+  workspace.read_pages, or find words in it with workspace.search_source.
+- A fact taken from a source is quoted with its exact words (the tools check).
+- Answer in the user's language, in plain words. Be brief."""
+
 # What changes from one message to the next rides at the END of the latest
 # user message, never in the system prompt. Every provider caches a request's
 # unchanged START — Anthropic where we mark it, OpenAI / DeepSeek / Gemini /
@@ -657,8 +669,10 @@ async def run_turn(
     # project goes to the agent of that project's phase, alone (its tools are not
     # cut by another skill's list), and runs at its own temperature.
     pm_agent = None
-    if not workspace_note and not open_note:
-        pm_agent = await _pm_agent(request, matched, skill_registry, user_id)
+    # A workspace can be a project (its home note is the project's Workspace);
+    # a plain note page is for editing the note, never for the project agents.
+    if workspace_note or not open_note:
+        pm_agent = await _pm_agent(request, matched, skill_registry, user_id, workspace=workspace_note)
         if pm_agent is not None:
             matched = [pm_agent]
         else:          # a project agent matched on a shared word only
@@ -826,19 +840,24 @@ async def _routed_turn(request: AgentRequest, user_id: str,
     #    what is the same on every message; this message's skills, notes and
     #    source excerpts go at the end of the user's message (E3b).
     knowledge_xml = _build_knowledge_context_xml(notes)
+    # A project agent in a workspace: its work is the project's records, not the note.
+    pm_here = next((s for s in matched if s.name in _PM_AGENT_LABEL), None) if workspace_note else None
     system_prompt = _build_system_prompt(
         skill_bodies=[],
         knowledge_xml="",
-        skill_index=(_skill_catalogue(skill_registry, bool(workspace_note), note_turn is not None) if by_index else ""),
+        skill_index=(_skill_catalogue(skill_registry, bool(workspace_note), note_turn is not None)
+                     if by_index and pm_here is None else ""),
     )
     system_prompt += "\n\n" + TURN_CONTEXT_NOTICE + "\n\n" + UNTRUSTED_NOTICE
-    if workspace_note:
+    if pm_here is not None:
+        system_prompt += "\n\n" + PM_WORKSPACE_NOTICE
+    elif workspace_note:
         system_prompt += "\n\n" + WORKSPACE_NOTICE
-    if note_turn is not None:
+    if note_turn is not None and pm_here is None:
         system_prompt += "\n\n" + note_tools.notice(note_turn)
-    if worksheet_turn is not None:
+    if worksheet_turn is not None and pm_here is None:
         system_prompt += "\n\n" + note_tools.WORKSHEET_NOTICE
-    if note_turn is not None and note_turn.guide is not None:
+    if note_turn is not None and note_turn.guide is not None and pm_here is None:
         system_prompt += "\n\n" + note_tools.GUIDE_NOTICE
     # About you (services/memory.py): in the system prompt, so it is cached
     # with the rest of it; personal, so never on a route below that ceiling.
@@ -910,6 +929,13 @@ async def _routed_turn(request: AgentRequest, user_id: str,
     all_tool_schemas = all_tool_schemas + [skill_drafts.PROPOSE_TOOL]
     if web_research.enabled():                         # HACKATHON-TAVILY
         all_tool_schemas = all_tool_schemas + [web_research.TOOL]
+    if pm_here is not None:
+        # A project agent in a workspace keeps its own tools and may READ the
+        # workspace's sources (the proposal PDF). It does not write the note,
+        # run study jobs or search the web outside pm.research: its work is records.
+        allowed = ({t["name"] for t in tool_schemas} | PM_WORKSPACE_READS
+                   | {t["name"] for t in mcp_tool_schemas})
+        all_tool_schemas = [t for t in all_tool_schemas if t["name"] in allowed]
     # Drafted skills that go unused are archived (skill_store's curator), so
     # a use is recorded — the user's own rows only; built-ins have none.
     skill_store.touch(user_id, [s.name for s in matched if s.origin != "builtin"])
@@ -987,6 +1013,8 @@ async def _routed_turn(request: AgentRequest, user_id: str,
 
 PM_FOOTER_DASH = "—"
 _PM_AGENT_LABEL = {skill: pm_phases.AGENT_NAME[phase] for phase, skill in pm_phases.AGENT_SKILL.items()}
+#: the workspace tools a project agent may use there: reading the sources only
+PM_WORKSPACE_READS = source_tools.READS
 _PM_FOOTER = re.compile(r"— (Initiation|Planning|Execution|Closing|Project) agent\s*$")
 _PM_FOOTER_ANY = re.compile(r"\n*— (Initiation|Planning|Execution|Closing|Project) agent[ \t]*(?=\n|$)")
 
@@ -1003,7 +1031,12 @@ _PM_WEAK = {"risk", "risks", "scope", "competitor", "competitors", "schedule", "
 _PM_PHRASES = ("status report", "weekly review", "check in", "next step", "the plan", "my plan")
 
 
-async def _pm_agent(request: AgentRequest, matched: list, registry: SkillRegistry, user_id: str):
+#: a clear ask to make a project, in a workspace that is not one yet
+_PM_START = re.compile(r"\b(start|create|make|begin|open|set up|turn|new)\b[^.?!\n]{0,40}\bproject\b", re.I)
+
+
+async def _pm_agent(request: AgentRequest, matched: list, registry: SkillRegistry, user_id: str,
+                    workspace: str | None = None):
     """The project agent for this turn, or None when the turn is not about a project.
 
     About a project: the last reply was a project agent's (its footer: a short
@@ -1016,6 +1049,20 @@ async def _pm_agent(request: AgentRequest, matched: list, registry: SkillRegistr
     follow_up = bool(_PM_FOOTER.search(last or ""))
     strong = bool(words & _PM_STRONG)
     weak = bool(words & _PM_WEAK) or any(p in (request.query or "").lower() for p in _PM_PHRASES)
+    if workspace:
+        # In a workspace: its own project, or none. Study questions that happen to
+        # say "project" stay with the workspace's own AI.
+        starts = bool(_PM_START.search(request.query or ""))
+        if not (follow_up or strong or weak or starts):
+            return None
+        try:
+            phase = await pm_tools.project_phase(user_id, request.query, workspace=workspace)
+        except Exception as e:                         # noqa: BLE001
+            logger.warning("pm agent | phase not read: %s", type(e).__name__)
+            phase = None
+        if phase is None and not (starts or follow_up):
+            return None
+        return registry.get(pm_phases.AGENT_SKILL[phase or "Initiate"])
     if not (follow_up or strong or weak):
         return None
     try:
@@ -2120,7 +2167,8 @@ async def _stream_loop(
                     elif tool in pm_tools.PM_TOOL_NAMES:
                         token = db_changes.current_batch.set(turn_batch)
                         try:
-                            result = await pm_tools.execute(tool, args, user_id, user_text=user_text)
+                            result = await pm_tools.execute(tool, args, user_id, user_text=user_text,
+                                                           workspace=workspace_note)
                         except pm_tools.PmRefusal as e:
                             _answer(slot, f"NOT DONE, nothing changed: {e}")
                             yield _ev({"type": "tool_denied", "id": slot["id"], "tool": tool,
@@ -2216,7 +2264,7 @@ async def _stream_loop(
             _answer(slot, _tool_message_content(
                 summary, result, READ_RESULT_CAP if tool == "workspace.read_pages"
                 else TOOL_RESULT_CHAR_CAP))
-            yield _ev({"type": "tool_result", "id": slot["id"],
+            yield _ev({"type": "tool_result", "id": slot["id"], "tool": tool,
                        "summary": summary, "data": result})
             if not tool.startswith("mcp.") and insert:
                 if insert.get("token"):

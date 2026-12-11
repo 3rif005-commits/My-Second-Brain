@@ -41,6 +41,7 @@ FIELDS: dict[str, dict[str, tuple[str, list[str] | None]]] = {
         "Status page": ("url", None),
         "Closeout page": ("url", None),
         "Result": ("rich_text", None),            # Closing: what was really achieved
+        "Workspace": ("url", None),               # v3: the project's workspace (its home note)
     },
     "Work": {
         "Kind": ("select", ["Task", "Milestone", "Deliverable"]),
@@ -110,7 +111,7 @@ ME = "Me"
 ICONS = {"Projects": "🗂️", "Work": "✅", "Risks": "⚠️", "Log": "📒", "People": "👥",
          "Costs": "💰", "Sources": "🔎"}
 #: layout version; `upgrade_space` brings older spaces up to it
-VERSION = 2
+VERSION = 3
 
 # (from database, field name, to database, name shown on the other side)
 LINKS: list[tuple[str, str, str, str]] = [

@@ -48,6 +48,43 @@ async def test_the_agent_of_the_projects_phase_takes_the_turn(query, phase, last
     assert await _pick(query, phase, last) == agent
 
 
+async def _pick_in_workspace(query, phase, last=""):
+    """`phase` is the phase of the workspace's own project; None = not a project."""
+    seen = {}
+
+    async def fake(user_id, q="", workspace=None):
+        seen["workspace"] = workspace
+        return phase
+    with patch("services.pm.tools.project_phase", fake):
+        s = await engine._pm_agent(_req(query, last), [], SKILLS, "u", workspace="ws-1")
+    assert seen.get("workspace") in (None, "ws-1")
+    return s.name if s else None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query,phase,last,agent", [
+    # a workspace that is a project: its phase's agent, on project words
+    ("go on with the next step", "Plan", "", "pm-planning"),
+    ("what are the risks?", "Initiate", "", "pm-initiation"),
+    ("yes", "Initiate", "Draft ready.\n\n— Initiation agent", "pm-initiation"),
+    ("summarize page 3 of the PDF", "Plan", "", None),                     # a plain question stays
+    # a workspace that is not a project: only a clear ask to start one
+    ("Start a project from my proposal", None, "", "pm-initiation"),
+    ("turn this into a project", None, "", "pm-initiation"),
+    ("explain what a project charter is", None, "", None),                 # studying PM is not a project
+    ("what are the risks of caffeine?", None, "", None),
+    ("yes", None, "Which customers?\n\n— Initiation agent", "pm-initiation"),
+])
+async def test_in_a_workspace_only_its_own_project_takes_the_turn(query, phase, last, agent):
+    assert await _pick_in_workspace(query, phase, last) == agent
+
+
+def test_a_project_agent_in_a_workspace_may_only_read_its_sources():
+    from services.agent import source_tools
+    assert engine.PM_WORKSPACE_READS == source_tools.READS
+    assert not any(t.startswith(("note.", "workspace.insert", "workspace.capture")) for t in engine.PM_WORKSPACE_READS)
+
+
 def test_every_agent_runs_at_temperature_zero_with_the_shared_tools():
     for a in AGENTS:
         assert a is not None and a.temperature == 0.0, a

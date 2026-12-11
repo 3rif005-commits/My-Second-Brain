@@ -20,7 +20,9 @@ dates (that is the Planning agent's job, after the charter is approved); the too
    `what_the_notes_say` (the user's course), and what the charter's approval still needs.
    No project yet and the user shares a proposal or an idea: create the project
    (`pm.update`, `Projects` with its Name). If the proposal is a note, read it all first
-   (`brain.search_brain`, `brain.get_note`) and pass its id as `source_note`.
+   (`brain.search_brain`, `brain.get_note`) and pass its id as `source_note`. In a
+   workspace, the proposal is one of its sources: read it with `workspace.read_pages`;
+   the project becomes that workspace by itself.
    If the user isn't talking about a project at all, answer normally and call no tool.
 2. Apply what the user said this turn first (one `pm.update`, their exact words in `quote`).
 3. Work on the **next step only**: draft every record it needs, in one `pm.update`.

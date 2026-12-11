@@ -1,8 +1,9 @@
 "use client";
 
 // Empty state of the workspace shell: one drop target, a recents strip so a
-// session can be resumed without a sidebar section to maintain, and "Continue a
-// note" — any note can become a session, with sources or not (2026-10-25).
+// workspace can be resumed without a sidebar section to maintain (projects show
+// their phase), and "Continue a note" — any note can become a workspace, with
+// sources or not (2026-10-25).
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -10,6 +11,7 @@ import {
 } from "lucide-react";
 import { PromptDialog } from "@/components/ui/PromptDialog";
 import { ACCEPTED_WORKSPACE_FILES, wsApi, type RecentSession } from "@/lib/workspace";
+import { PHASE_LABEL, fetchProjectWorkspaces, type ProjectWorkspace } from "@/lib/projectWorkspace";
 
 interface DropZoneProps {
   onAddFiles: (files: File[]) => void;
@@ -20,6 +22,7 @@ interface DropZoneProps {
 export function DropZone({ onAddFiles, onAddUrl, busy }: DropZoneProps) {
   const router = useRouter();
   const [recents, setRecents] = useState<RecentSession[]>([]);
+  const [projects, setProjects] = useState<ProjectWorkspace[]>([]);
   const [showUrl, setShowUrl] = useState(false);
   const [notes, setNotes] = useState<{ id: string; title: string | null; updated_at?: string }[]>([]);
   const [noteQuery, setNoteQuery] = useState("");
@@ -27,10 +30,25 @@ export function DropZone({ onAddFiles, onAddUrl, busy }: DropZoneProps) {
 
   useEffect(() => {
     wsApi.recentSessions().then(setRecents).catch(() => {});
+    fetchProjectWorkspaces().then(setProjects).catch(() => {});
     fetch("/api/notes").then((r) => (r.ok ? r.json() : [])).then((d) => setNotes(Array.isArray(d) ? d : []))
       .catch(() => {});
   }, []);
-  const inRecents = new Set(recents.map((r) => r.note_id));
+  // Projects first (live ones), then the other workspaces with sources.
+  const projectOf = new Map(projects.map((p) => [p.note_id, p]));
+  const live = projects.filter((p) => p.status !== "Done" && p.status !== "Stopped");
+  const shown: { note_id: string; title: string; meta: string; project?: ProjectWorkspace }[] = [
+    ...live.map((p) => {
+      const r = recents.find((x) => x.note_id === p.note_id);
+      return { note_id: p.note_id, title: p.title, project: p,
+        meta: r ? `${r.source_count} source${r.source_count === 1 ? "" : "s"}` : "project" };
+    }),
+    ...recents.filter((r) => !live.some((p) => p.note_id === r.note_id)).map((r) => ({
+      note_id: r.note_id, title: r.title, project: projectOf.get(r.note_id),
+      meta: `${r.source_count} source${r.source_count === 1 ? "" : "s"}`,
+    })),
+  ].slice(0, 12);
+  const inRecents = new Set(shown.map((r) => r.note_id));
   const q = noteQuery.trim().toLowerCase();
   const others = notes
     .filter((n) => !inRecents.has(n.id) && (!q || (n.title || "Untitled").toLowerCase().includes(q)))
@@ -56,13 +74,14 @@ export function DropZone({ onAddFiles, onAddUrl, busy }: DropZoneProps) {
         </div>
 
         <h1 className="text-[22px] font-semibold tracking-tight text-gray-900 dark:text-gray-50">
-          Bring in what you’re studying
+          Bring in what you’re working on
         </h1>
         <p className="mt-2 mx-auto max-w-md text-[13px] leading-relaxed text-gray-500 dark:text-gray-400">
           PDFs, notes, videos, YouTube links, articles — as many as you like.
           They all feed <span className="text-gray-700 dark:text-gray-200 font-medium">one note</span>.
           Nothing is written until you ask — then use the AI panel to ask
-          questions or run a job like <span className="font-medium">/study-guide</span>.
+          questions, run a job like <span className="font-medium">/study-guide</span>,
+          or start a project from a proposal.
         </p>
 
         <div className="mt-6 flex items-center justify-center gap-2">
@@ -96,13 +115,13 @@ export function DropZone({ onAddFiles, onAddUrl, busy }: DropZoneProps) {
         </p>
       </div>
 
-      {recents.length > 0 && (
+      {shown.length > 0 && (
         <div className="w-full max-w-lg">
           <p className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-gray-400 mb-2.5">
             <Sparkles size={11} /> Pick up where you left off
           </p>
           <div className="grid gap-1.5 sm:grid-cols-2">
-            {recents.map((r) => (
+            {shown.map((r) => (
               <button
                 key={r.note_id}
                 onClick={() => router.push(`/brain/workspace/${r.note_id}`)}
@@ -115,8 +134,10 @@ export function DropZone({ onAddFiles, onAddUrl, busy }: DropZoneProps) {
                   <span className="block truncate text-[12.5px] font-medium text-gray-800 dark:text-gray-100">
                     {r.title}
                   </span>
-                  <span className="block text-[11px] text-gray-400">
-                    {r.source_count} source{r.source_count === 1 ? "" : "s"}
+                  <span className="block truncate text-[11px] text-gray-400">
+                    {r.project
+                      ? <><span className="font-medium text-accent-500">{r.project.status === "Done" ? "Done" : PHASE_LABEL[r.project.phase]}</span> · {r.meta}</>
+                      : r.meta}
                   </span>
                 </span>
                 <ArrowRight

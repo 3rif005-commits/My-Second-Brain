@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+from contextvars import ContextVar
 from datetime import date, timedelta
 from typing import Any
 
@@ -283,11 +284,30 @@ def _parse_date(value: Any, field: str) -> date:
         raise PmRefusal(f"{field}: \"{value}\" is not a date. Use YYYY-MM-DD.")
 
 
+#: the most text read from a workspace for quotes (a 300-page PDF is ~1M characters)
+SOURCE_TEXT_MAX = 600_000
+
+#: the workspace this turn runs in (its home note id), set by `execute`
+_WORKSPACE: ContextVar[str | None] = ContextVar("pm_workspace", default=None)
+
+
+def workspace_url(note_id: str) -> str:
+    return f"/brain/workspace/{note_id}"
+
+
+def project_of_workspace(projects: list[pm_check.Item], note_id: str | None) -> pm_check.Item | None:
+    """The project whose workspace (home note) this is."""
+    if not note_id:
+        return None
+    return next((p for p in projects if pm_pages.note_id_of(p.get("Workspace")) == note_id), None)
+
+
 class _Ctx:
     """One tool call's view of the PM space."""
 
     def __init__(self, conn: asyncpg.Connection, user_id: str, layout: dict[str, Any]):
         self.conn, self.user_id, self.layout = conn, user_id, layout
+        self.workspace: str | None = _WORKSPACE.get()
         self.types: dict[str, dict[str, str]] = {}
         self.refs: dict[str, dict[str, relations.RelationRef]] = {}
         self.targets: dict[str, dict[str, str]] = {}
@@ -352,6 +372,9 @@ class _Ctx:
                 known = ", ".join(f'"{x.title}"' for x in projects) or "none yet"
                 raise PmRefusal(f"No project called \"{name}\". Projects: {known}.")
             return p
+        here = project_of_workspace(projects, self.workspace)
+        if here is not None:
+            return here                 # in a project's workspace, "the project" is that one
         live = [p for p in projects if p.get("Status") not in ("Done", "Stopped")]
         if len(live) == 1:
             return live[0]
@@ -364,22 +387,41 @@ class _Ctx:
         return ph.View(self.space, project, today)
 
     async def source_text(self, project: pm_check.Item | None) -> str:
-        """The proposal the project started from (its Source page), for quotes."""
+        """What the project's quotes may come from besides the user's words: the
+        proposal page, and the project's workspace (its note and the text of every
+        source in it: a dropped proposal PDF, a document, a link)."""
         if project is None:
             return ""
-        nid = pm_pages.note_id_of(project.get("Source page"))
-        if not nid:
-            return ""
-        if nid not in self._sources:
-            row = await self.conn.fetchrow(
-                "SELECT content_text, content FROM notes WHERE id = $1 AND user_id = $2", nid, self.user_id)
-            text = ""
-            if row is not None:
-                text = row["content_text"] or ""
-                if not text and row["content"]:
-                    text = " ".join(_block_text(b) for b in row["content"])
-            self._sources[nid] = text
-        return self._sources[nid]
+        parts = []
+        workspace = pm_pages.note_id_of(project.get("Workspace"))
+        if workspace is None and self.workspace and \
+                project_of_workspace(self.items("Projects"), self.workspace) in (None, project):
+            workspace = self.workspace      # made in this workspace a moment ago, linked at the end of the call
+        for nid, with_sources in ((pm_pages.note_id_of(project.get("Source page")), False), (workspace, True)):
+            if nid and nid not in self._sources:
+                self._sources[nid] = await self._note_text(nid, sources=with_sources)
+            if nid:
+                parts.append(self._sources[nid])
+        return "\n".join(p for p in parts if p)
+
+    async def _note_text(self, nid: str, *, sources: bool) -> str:
+        row = await self.conn.fetchrow(
+            "SELECT content_text, content FROM notes WHERE id = $1 AND user_id = $2", nid, self.user_id)
+        text = ""
+        if row is not None:
+            text = row["content_text"] or ""
+            if not text and row["content"]:
+                text = " ".join(_block_text(b) for b in row["content"])
+        if sources:
+            try:
+                chunks = await self.conn.fetch(
+                    "SELECT c.chunk_text FROM resource_chunks c JOIN note_resources r ON r.id = c.resource_id "
+                    "WHERE c.note_id = $1 AND c.user_id = $2 ORDER BY r.order_index, c.chunk_index",
+                    nid, self.user_id)
+                text = "\n".join([text, *(c["chunk_text"] for c in chunks)])[:SOURCE_TEXT_MAX]
+            except asyncpg.UndefinedTableError:
+                pass
+        return text
 
     def research_text(self, project: pm_check.Item | None) -> str:
         if project is None:
@@ -457,15 +499,19 @@ async def _context(conn: asyncpg.Connection, user_id: str, *, create: bool) -> _
     return ctx
 
 
-async def project_phase(user_id: str, query: str = "") -> str | None:
+async def project_phase(user_id: str, query: str = "", workspace: str | None = None) -> str | None:
     """The phase of the project a message is about (for the engine's choice of
-    agent): the project named in it, else the only live one, else the latest."""
+    agent). In a project's workspace: that project. Elsewhere: the project named
+    in the message, else the only live one, else the latest."""
     pool = await get_pool()
     async with pool.acquire() as conn:
         layout = await pm_setup.get_layout(conn, user_id)
         if layout is None:
             return None
         space = await pm_check.load_space(conn, user_id, {"Projects": layout["Projects"]})
+    if workspace:
+        here = project_of_workspace(space.get("Projects", []), workspace)
+        return ph.project_phase(here) if here is not None else None
     projects = [p for p in space.get("Projects", []) if p.get("Status") not in ("Done", "Stopped")]
     if not projects:
         return None
@@ -478,12 +524,85 @@ async def project_phase(user_id: str, query: str = "") -> str | None:
     return ph.project_phase(pick)
 
 
+async def project_workspaces(user_id: str) -> list[dict[str, Any]]:
+    """Every project that has a workspace: its note, title, phase and status."""
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        layout = await pm_setup.get_layout(conn, user_id)
+        if layout is None:
+            return []
+        space = await pm_check.load_space(conn, user_id, {"Projects": layout["Projects"]})
+    out = []
+    for p in space.get("Projects", []):
+        nid = pm_pages.note_id_of(p.get("Workspace"))
+        if nid:
+            out.append({"note_id": nid, "title": p.title, "phase": ph.project_phase(p),
+                        "status": p.get("Status"), "updated": p.updated.isoformat() if p.updated else None})
+    out.sort(key=lambda x: x["updated"] or "", reverse=True)
+    return out
+
+
+async def workspace_state(user_id: str, note_id: str, today: date | None = None) -> dict[str, Any]:
+    """What a workspace shows of its project: the phase, every step of it, the
+    next one, and the pages (read-only notes built from the records). Read only:
+    nothing is made or upgraded here."""
+    today = today or date.today()
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        layout = await pm_setup.get_layout(conn, user_id)
+        if layout is None:
+            return {"project": None}
+        space = await pm_check.load_space(conn, user_id, layout)
+    project = project_of_workspace(space.get("Projects", []), note_id)
+    if project is None:
+        return {"project": None}
+    phase = ph.project_phase(project)
+    w = ph.where_for(ph.View(space, project, today), phase)
+    nxt = w.get("next_step")
+    steps = [{"key": s["key"], "title": s["title"], "required": s["required"], "state": s["state"]}
+             for s in w["steps"]]
+    if phase == "Execute":
+        say = "Say \"check-in\" in the AI panel, or tell it what happened."
+    elif nxt is not None:
+        say = (f"Ask the AI panel to draft \"{nxt['title']}\"" if nxt["state"] == "missing"
+               else f"Read the draft of \"{nxt['title']}\"; say \"yes\" or correct it in your own words")
+    elif w["gate"]["ready"]:
+        say = f"Every step is done. Say \"approve the {ph.OUTPUT[phase]}\" to move on."
+    else:
+        say = "; ".join(w["gate"]["missing"][:2])
+    if project.get("Status") in ("Done", "Stopped"):
+        say = f"This project is {project.get('Status').lower()}."
+    pages = {k: pm_pages.note_id_of(project.get(f)) for k, f in pm_pages.PAGE_FIELD.items()
+             if pm_pages.note_id_of(project.get(f))}
+    return {
+        "project": {"id": project.id, "title": project.title, "phase": phase,
+                    "status": project.get("Status"), "agent": ph.AGENT_NAME[phase]},
+        "phases": list(ph.PHASES),
+        "steps": steps,
+        "next": ({"key": nxt["key"], "title": nxt["title"], "n": nxt["n"], "of": nxt["of"],
+                  "state": nxt["state"]} if nxt else None),
+        "gate_ready": w["gate"]["ready"],
+        "say": say,
+        "pages": pages,
+        "records": layout["Projects"].get("database_id"),
+    }
+
+
 # ---------------------------------------------------------------------------
 # The tools
 # ---------------------------------------------------------------------------
 
 async def execute(tool: str, args: dict[str, Any], user_id: str, *, user_text: str = "",
-                  today: date | None = None) -> dict[str, Any]:
+                  today: date | None = None, workspace: str | None = None) -> dict[str, Any]:
+    token = _WORKSPACE.set(workspace)
+    try:
+        return await _execute(tool, args, user_id, user_text=user_text, today=today)
+    finally:
+        _WORKSPACE.reset(token)
+
+
+async def _execute(tool: str, args: dict[str, Any], user_id: str, *, user_text: str,
+                   today: date | None) -> dict[str, Any]:
     today = today or date.today()
     pool = await get_pool()
     async with pool.acquire() as conn:
@@ -516,7 +635,10 @@ async def execute(tool: str, args: dict[str, Any], user_id: str, *, user_text: s
 
 
 def _page_links(project: pm_check.Item) -> dict[str, str]:
-    return {k: project.get(f) for k, f in pm_pages.PAGE_FIELD.items() if project.get(f)}
+    out = {k: project.get(f) for k, f in pm_pages.PAGE_FIELD.items() if project.get(f)}
+    if project.get("Workspace"):
+        out["workspace"] = project.get("Workspace")
+    return out
 
 
 async def _check(conn, user_id, args, today) -> dict[str, Any]:
@@ -681,6 +803,11 @@ async def _update(conn, user_id, args, user_text, today, *, asking: bool = False
         await db_changes.open_batch(conn)
         ctx = await _context(conn, user_id, create=True)
         creates_project = any(c.get("in") == "Projects" and not c.get("row") for c in change_list)
+        if creates_project and ctx.workspace:
+            here = project_of_workspace(ctx.items("Projects"), ctx.workspace)
+            if here is not None:
+                raise PmRefusal(f"This workspace is already the project \"{here.title}\". A new project "
+                                "needs its own workspace; change this one with {\"row\": \"" + here.title + "\"}.")
         default_project = None
         if not creates_project:
             try:
@@ -993,11 +1120,33 @@ async def _rebuild(ctx: _Ctx, project: pm_check.Item, today: date) -> pm_check.I
     pid = project.id
     await ctx.load()
     project = next((p for p in ctx.items("Projects") if p.id == pid), project)
+    await _ensure_workspace(ctx, project)
     phase = ph.project_phase(project)
     kinds = {"Initiate": ("charter",), "Plan": ("charter", "plan"), "Execute": ("status",),
              "Close": ("status", "closeout")}[phase]
     await _build_pages(ctx, project, today, kinds=kinds)
     return project
+
+
+async def _ensure_workspace(ctx: _Ctx, project: pm_check.Item) -> None:
+    """A project is a workspace: the one this turn runs in when the project was
+    started there, else a new empty note named after the project."""
+    nid = pm_pages.note_id_of(project.get("Workspace"))
+    if nid and await ctx.conn.fetchval(
+            "SELECT 1 FROM notes WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL", nid, ctx.user_id):
+        return
+    nid = None
+    if ctx.workspace and project_of_workspace(ctx.items("Projects"), ctx.workspace) is None:
+        if await ctx.conn.fetchval("SELECT 1 FROM notes WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL",
+                                   ctx.workspace, ctx.user_id):
+            nid = ctx.workspace
+    if nid is None:
+        nid = str(await ctx.conn.fetchval(
+            "INSERT INTO notes (user_id, title, content, content_text, icon) "
+            "VALUES ($1, $2, '[]'::jsonb, '', $3) RETURNING id",
+            ctx.user_id, project.title[:200], "🗂️"))
+    await _put(ctx, "Projects", project, "Workspace", workspace_url(nid))
+    project.props["Workspace"] = workspace_url(nid)
 
 
 async def _build_pages(ctx: _Ctx, project: pm_check.Item, today: date, *, kinds: tuple[str, ...]) -> None:

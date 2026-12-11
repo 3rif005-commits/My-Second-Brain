@@ -1,6 +1,6 @@
 "use client";
 
-// The workspace: a study session about one topic. Its own note owns the
+// The workspace: one topic or one project. Its own note owns the
 // sources; other notes and sources from other notes can be brought in beside
 // it. Up to three panes (two on a 921 px window, one on a narrow one), each a
 // row of tabs, and any tab — a source, a note, the AI — can sit in any pane
@@ -9,6 +9,9 @@
 // The AI is the app's one panel, its own window docked right or bottom across
 // every pane (not a tab in one), with a tab per conversation. A note can float
 // or a source can float as a window over the panes too (FloatingTab).
+// A workspace can be a project (2026-12-11): the project agents work in its AI
+// panel, a marker in the header says where the project is, and the pages they
+// build from the records (charter, plan, status, closeout) open as read-only tabs.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MutableRefObject } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -27,6 +30,9 @@ import { PaneTabs, TAB_MIME, type TabView } from "./PaneTabs";
 import { OpenPicker, type PickerItem } from "./OpenPicker";
 import { NoteStarters, SessionMenu } from "./SessionChrome";
 import { FloatingTab } from "./FloatingTab";
+import { ProjectMarker } from "./ProjectMarker";
+import { ProjectPageView } from "./ProjectPageView";
+import { PM_CHANGED_EVENT, fetchProjectState, pageIds, type ProjectState } from "@/lib/projectWorkspace";
 import { WritingTargetContext } from "./writingTarget";
 import type { Passage } from "./viewers/passageMarks";
 import { useSynthesis } from "./useSynthesis";
@@ -158,6 +164,9 @@ export function WorkspaceShell({ noteId }: WorkspaceShellProps) {
   const [foreignSources, setForeignSources] = useState<Record<string, NoteSource>>({});
   const [passagesByNote, setPassagesByNote] = useState<Record<string, Passage[]>>({});
   const [lastSourceId, setLastSourceId] = useState<string | null>(null);
+  // The project this workspace is (null: not one), and each page's content version.
+  const [project, setProject] = useState<ProjectState | null>(null);
+  const [pageRev, setPageRev] = useState<Record<string, number>>({});
   const containerRef = useRef<HTMLDivElement>(null);
   const draggingRef = useRef(false);
   // dragenter/dragleave fire for every child the pointer crosses: count depth.
@@ -344,6 +353,82 @@ export function WorkspaceShell({ noteId }: WorkspaceShellProps) {
     }
   }, [lay, otherNotes, foreignSources]);
 
+  // ── the project this workspace is (if any) ────────────────────────────────
+  const projectFor = useRef<string | null>(null);
+  const [projectLoaded, setProjectLoaded] = useState(false);
+  const pages = useMemo(() => new Set(pageIds(project)), [project]);
+  const pagesRef = useRef(pages);
+  pagesRef.current = pages;
+  const otherNotesRef = useRef(otherNotes);
+  otherNotesRef.current = otherNotes;
+  const loadProject = useCallback(async (): Promise<ProjectState | null> => {
+    if (!noteId) return null;
+    const forNote = noteId;
+    const st = await fetchProjectState(forNote).catch(() => null);
+    if (projectFor.current !== forNote) return null;
+    setProject(st?.project ? st : null);
+    setProjectLoaded(true);
+    return st;
+  }, [noteId]);
+  useEffect(() => {
+    projectFor.current = noteId;
+    setProject(null);
+    setProjectLoaded(false);
+    void loadProject();
+  }, [noteId, loadProject]);
+
+  // The AI panel changed the project: reload the marker and the pages (once per
+  // burst: one answer can make several changes).
+  useEffect(() => {
+    if (!noteId) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const refresh = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(async () => {
+        const st = await loadProject();
+        for (const id of pageIds(st)) {
+          const n = await fetch(`/api/notes/${id}`).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+          if (!n) continue;
+          const next = { id, title: n.title ?? "Untitled", content: n.content ?? [] };
+          const before = otherNotesRef.current[id];
+          if (before && before.title === next.title
+            && JSON.stringify(before.content) === JSON.stringify(next.content)) continue;
+          setOtherNotes((m) => ({ ...m, [id]: next }));
+          setPageRev((v) => ({ ...v, [id]: (v[id] ?? 0) + 1 }));
+        }
+      }, 400);
+    };
+    window.addEventListener(PM_CHANGED_EVENT, refresh);
+    return () => {
+      window.removeEventListener(PM_CHANGED_EVENT, refresh);
+      if (timer) clearTimeout(timer);
+    };
+  }, [noteId, loadProject]);
+
+  // A page the project gets joins the workspace once; the current phase's page
+  // opens beside the note (the others wait in the picker and in the marker).
+  useEffect(() => {
+    if (!lay || !project?.project || !noteId) return;
+    const fresh = pageIds(project).filter((id) => id !== noteId && !lay.notes.includes(id));
+    if (!fresh.length) return;
+    const phasePage = project.pages?.[({ Initiate: "charter", Plan: "plan", Execute: "status", Close: "closeout" } as const)[project.project.phase]];
+    setLay((l) => {
+      if (!l) return l;
+      let next: SessionLayout = { ...l, notes: [...l.notes, ...fresh.filter((id) => !l.notes.includes(id))] };
+      if (phasePage && fresh.includes(phasePage)) {
+        next = openTab(next, noteKey(phasePage), "beside", stateMaxRef.current);
+        next = { ...next, target: l.target };     // a page is never where writing goes
+      }
+      return next;
+    });
+  }, [lay, project, noteId]);
+
+  /** Where captures and AI results go: the note last worked in, never a page. */
+  const writeTarget = useCallback((): string | null => {
+    const t = layRef.current?.target ?? noteId;
+    return t && pagesRef.current.has(t) ? noteId : t;
+  }, [noteId]);
+
   // "Saved" for a moment after every autosave settles.
   const wasSaving = useRef(false);
   useEffect(() => {
@@ -365,7 +450,7 @@ export function WorkspaceShell({ noteId }: WorkspaceShellProps) {
   const allSources = useMemo(() => [...sourceById.values()], [sourceById]);
   const noteById = useCallback((id: string): NoteData | null =>
     (id === noteId ? note : otherNotes[id] ?? null), [noteId, note, otherNotes]);
-  const target = lay?.target ?? noteId ?? "";
+  const target = lay?.target && !pages.has(lay.target) ? lay.target : (noteId ?? "");
   const targetTitle = noteById(target)?.title ?? "the note";
   const allPassages = useMemo(() => Object.values(passagesByNote).flat(), [passagesByNote]);
 
@@ -463,14 +548,14 @@ export function WorkspaceShell({ noteId }: WorkspaceShellProps) {
   }, []);
 
   const sendToTarget = useCallback((a: SendAction) => {
-    const id = layRef.current?.target ?? noteId;
+    const id = writeTarget();
     if (!id) return;
     withNote(id, (r) => r.action.current?.(a));
     const l = layRef.current;
     const shown = l && (l.floating.includes(noteKey(id))
       || l.panes.some((p, i) => p.active === noteKey(id) && (modeRef.current !== "one" || i === l.focus)));
     if (!shown) showToast(`Added to ${short(noteById(id)?.title ?? "the note")}`, "info");
-  }, [noteId, withNote, showToast, noteById]);
+  }, [writeTarget, withNote, showToast, noteById]);
 
   // AI results go to the writing target too (the panel says which).
   const lastInserted = useRef<string | null>(null);
@@ -481,7 +566,7 @@ export function WorkspaceShell({ noteId }: WorkspaceShellProps) {
       respond(true);
       // A solved worksheet's skeleton belongs to the note whose sources it
       // answers: its parts are stored against that note (lib/units.ts).
-      const id = draft.units ? noteId! : (layRef.current?.target ?? noteId!);
+      const id = draft.units ? noteId! : (writeTarget() ?? noteId!);
       withNote(id, (r) => {
         const api = r.apply.current;
         if (!api) return;
@@ -514,7 +599,7 @@ export function WorkspaceShell({ noteId }: WorkspaceShellProps) {
       window.removeEventListener(UNDO_EVENT, onUndo);
       window.removeEventListener(UNIT_EVENT, onUnit);
     };
-  }, [noteId, withNote, revealNote, refsFor]);
+  }, [noteId, withNote, revealNote, refsFor, writeTarget]);
 
   // ── sources: open, seek ───────────────────────────────────────────────────
   const seekWhenReady = useCallback((sourceId: string, value: number) => {
@@ -704,19 +789,32 @@ export function WorkspaceShell({ noteId }: WorkspaceShellProps) {
     }).catch(() => {});
   }
 
+  /** A page's tab says "Charter", not "Plant Pals: Charter". */
+  function pageTitle(id: string, title: string): string {
+    const name = project?.project?.title;
+    return pages.has(id) && name && title.startsWith(`${name}: `) ? title.slice(name.length + 2) : title;
+  }
+
+  /** "Start a project": the user's own words go to the AI panel, ready to send. */
+  function startProject() {
+    ai.ask(sources.length
+      ? "Start a project from the proposal in this workspace."
+      : "Start a project. Here is my proposal: ");
+  }
+
   // ── empty shell ───────────────────────────────────────────────────────────
   if (!noteId || !note) {
     return (
       <div className="ws-canvas relative h-full" {...dragProps}>
         {noteId && missing ? (
           <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-ink-secondary">
-            This session couldn&apos;t be opened. It may have been deleted.
-            <Button variant="secondary" onClick={() => router.push("/brain/workspace")}>Start a new session</Button>
+            This workspace couldn&apos;t be opened. It may have been deleted.
+            <Button variant="secondary" onClick={() => router.push("/brain/workspace")}>Start a new workspace</Button>
           </div>
         ) : noteId ? (
           <div className="flex h-full flex-col items-center justify-center gap-3 text-sm text-ink-secondary">
             <span className="size-5 animate-spin rounded-full border-2 border-accent border-t-transparent" />
-            Opening your session…
+            Opening your workspace…
           </div>
         ) : (
           <DropZone onAddFiles={addFiles} onAddUrl={addUrl} busy={busy} />
@@ -732,7 +830,8 @@ export function WorkspaceShell({ noteId }: WorkspaceShellProps) {
     if (k.kind === "ask") return { key, pane, shown, kind: "ask", title: "Ask AI" };
     if (k.kind === "note") {
       return {
-        key, pane, shown, kind: "note", title: noteById(k.id)?.title || "Untitled", isTarget: k.id === target,
+        key, pane, shown, kind: "note", title: pageTitle(k.id, noteById(k.id)?.title || "Untitled"),
+        isTarget: k.id === target,
         canFloat: !!lay && canFloat(lay, key),
       };
     }
@@ -748,7 +847,7 @@ export function WorkspaceShell({ noteId }: WorkspaceShellProps) {
   const sessionItems: PickerItem[] = lay ? [
     ...[noteId, ...lay.notes].filter((id) => !openKeys.has(noteKey(id)))
       .map((id) => ({ key: noteKey(id), kind: "note" as const, title: noteById(id)?.title || "Untitled",
-        hint: id === noteId ? "session note" : undefined })),
+        hint: id === noteId ? "workspace note" : pages.has(id) ? "project page" : undefined })),
     ...allSources.filter((s) => !openKeys.has(srcKey(s.id)))
       .map((s) => ({ key: srcKey(s.id), kind: "source" as const, title: s.title, color: sourceColor(s.order_index),
         hint: lay.foreign.includes(s.id) ? "from another note" : KIND_LABEL[s.kind] ?? "source" })),
@@ -793,6 +892,17 @@ export function WorkspaceShell({ noteId }: WorkspaceShellProps) {
     // ~2 s autosave short.
     const n = noteById(k.id);
     if (!n || n.title === "…") return null;
+    // Until the workspace knows its project, a brought-in note could be one of its
+    // pages: never mount an editor on a page (its autosave would fight the rebuild).
+    if (k.id !== noteId && !projectLoaded) return null;
+    if (pages.has(k.id)) {
+      return (
+        <div key={key} className={shown ? "absolute inset-0" : "hidden"}>
+          <ProjectPageView key={`${k.id}:${pageRev[k.id] ?? 0}`} noteId={k.id}
+            title={pageTitle(k.id, n.title)} blocks={n.content} />
+        </div>
+      );
+    }
     const refs = refsFor(k.id);
     const home = k.id === noteId;
     return (
@@ -811,7 +921,8 @@ export function WorkspaceShell({ noteId }: WorkspaceShellProps) {
           onPassages={(p) => setPassagesByNote((m) => (JSON.stringify(m[k.id]) === JSON.stringify(p) ? m : { ...m, [k.id]: p }))}
           follow={follow}
           starters={home ? (focusEditor) => (
-            <NoteStarters jobs={chatJobs} sourceCount={sources.length} onJob={askChat} onWrite={focusEditor} />
+            <NoteStarters jobs={chatJobs} sourceCount={sources.length} onJob={askChat} onWrite={focusEditor}
+              onProject={project?.project ? undefined : startProject} />
           ) : undefined}
         />
       </div>
@@ -828,15 +939,15 @@ export function WorkspaceShell({ noteId }: WorkspaceShellProps) {
     <div className="relative flex h-full flex-col bg-surface" {...dragProps}>
       {/* header */}
       <header className="flex h-11 shrink-0 items-center gap-1 border-b border-line pl-2 pr-2 group-data-[sidebar=collapsed]/shell:pl-11">
-        <Button variant="ghost" icon={<ArrowLeft />} onClick={() => router.push("/brain/workspace")} title="All study sessions">
-          Sessions
+        <Button variant="ghost" icon={<ArrowLeft />} onClick={() => router.push("/brain/workspace")} title="All workspaces">
+          Workspaces
         </Button>
         <span className="mx-1.5 h-[18px] w-px shrink-0 bg-line" />
         <div className="flex min-w-0 flex-1 items-center gap-2">
           {titleDraft !== null ? (
             <input
               autoFocus
-              aria-label="Session title"
+              aria-label="Workspace title"
               value={titleDraft}
               onChange={(e) => setTitleDraft(e.target.value)}
               onBlur={saveTitle}
@@ -844,7 +955,7 @@ export function WorkspaceShell({ noteId }: WorkspaceShellProps) {
               className="w-full min-w-0 border-b border-accent bg-transparent text-sm font-semibold text-ink outline-none"
             />
           ) : (
-            <button onClick={() => setTitleDraft(note.title)} title="Rename this session"
+            <button onClick={() => setTitleDraft(note.title)} title="Rename this workspace"
               className="group/title flex min-w-0 items-center gap-1.5 rounded-md px-1 py-0.5 text-left hover:bg-surface-hover">
               <span className="truncate text-sm font-semibold text-ink">{note.title}</span>
               <Pencil size={12} className="shrink-0 text-ink-icon opacity-0 group-hover/title:opacity-100" />
@@ -853,11 +964,15 @@ export function WorkspaceShell({ noteId }: WorkspaceShellProps) {
           <button
             type="button"
             onClick={() => setPickerPane(lay?.focus ?? 0)}
-            title="Everything in this session (Ctrl+K)"
+            title="Everything in this workspace (Ctrl+K)"
             className="hidden h-6 shrink-0 items-center rounded-full bg-surface-chip px-2.5 text-xs text-ink-secondary hover:text-ink sm:flex"
           >
             {allSources.length} source{allSources.length === 1 ? "" : "s"} · {1 + (lay?.notes.length ?? 0)} note{lay?.notes.length ? "s" : ""}
           </button>
+          {project?.project && (
+            <ProjectMarker state={project} onAsk={openAi}
+              onOpenPage={(id) => openKey(noteKey(id), lay?.focus ?? 0, true)} />
+          )}
           <span className="shrink-0 text-xs text-ink-tertiary">
             <StatusNote saving={saving} saved={savedFlash} synthesizing={false} />
           </span>
@@ -866,7 +981,9 @@ export function WorkspaceShell({ noteId }: WorkspaceShellProps) {
           className={aiOpen ? "text-accent" : ""} title="Ask AI (Ctrl+J)">
           Ask AI
         </Button>
-        <SessionMenu noteId={noteId} follow={follow} onFollowChange={setFollow} />
+        <SessionMenu noteId={noteId} follow={follow} onFollowChange={setFollow}
+          recordsHref={project?.records ? `/brain/db/${project.records}` : undefined}
+          onStartProject={projectLoaded && !project?.project ? startProject : undefined} />
       </header>
 
       {lay && mode === "one" && (

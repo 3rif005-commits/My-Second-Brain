@@ -1097,6 +1097,24 @@ def recent_sessions(authorization: str = Header(), limit: int = 12):
     return out[:limit]
 
 
+@router.get("/sessions/projects")
+async def project_workspaces(authorization: str = Header()):
+    """The workspaces that are projects, for the recents strip (with their phase)."""
+    user_id = get_user_id(authorization)
+    from services.pm.tools import project_workspaces as _list
+    return await _list(user_id)
+
+
+@router.get("/notes/{note_id}/project")
+async def note_project(note_id: str, authorization: str = Header()):
+    """The project this workspace is, if any: phase, steps, next step, pages."""
+    user_id = get_user_id(authorization)
+    if not re.fullmatch(r"[0-9a-f-]{36}", note_id):
+        raise HTTPException(status_code=404, detail={"error": "Note not found"})
+    from services.pm.tools import workspace_state
+    return await workspace_state(user_id, note_id)
+
+
 # ── AI providers ─────────────────────────────────────────────────────────────
 
 @router.get("/ai-providers")
