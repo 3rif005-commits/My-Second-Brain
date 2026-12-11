@@ -24,6 +24,7 @@ from typing import Any, AsyncIterator
 from models.agent import AgentRequest, Mode, Tier
 from services.agent.brain_tools import BRAIN_TOOL_SCHEMAS, execute_brain_tool, get_note_meta
 from services.db import changes as db_changes
+from services.pm import phases as pm_phases
 from services.pm import tools as pm_tools
 from services.agent.mcp_client import (
     McpServerConfig, discover_tools, call_tool as mcp_call_tool, log_tool_call
@@ -49,6 +50,7 @@ from services.ai import budget as budget_guard
 from services.ai.agent_stream import failure_reason, stream_agent, transient
 from services.ai.providers import Provider
 from services.ai import usage as usage_log
+from services.ai.client import sampling
 from services.embedder import embed
 from services.retriever import retrieve
 from prompts._skill_text import with_style
@@ -571,6 +573,10 @@ def _history(messages, on_device: bool) -> list[dict]:
         content = m.content
         if m.private and not on_device:
             content = PRIVATE_ANSWER_PLACEHOLDER
+        elif m.role == "assistant" and isinstance(content, str):
+            # the project agent's footer is the app's, not the model's: replayed, the
+            # model copied it and the reply ended with two (lab 2026-12-11)
+            content = _PM_FOOTER_ANY.sub("", content).rstrip()
         out.append({"role": m.role, "content": content})
     return out
 
@@ -647,6 +653,16 @@ async def run_turn(
         skills=skill_registry.for_surface("chat"),
         limit=3,
     )
+    # The project agents (docs/pm-agent/AGENTS.md): one per phase. A turn about a
+    # project goes to the agent of that project's phase, alone (its tools are not
+    # cut by another skill's list), and runs at its own temperature.
+    pm_agent = None
+    if not workspace_note and not open_note:
+        pm_agent = await _pm_agent(request, matched, skill_registry, user_id)
+        if pm_agent is not None:
+            matched = [pm_agent]
+        else:          # a project agent matched on a shared word only
+            matched = [s for s in matched if s.name not in _PM_AGENT_LABEL]
     for s in matched:
         yield _ev({"type": "skill_active", "name": s.name})
 
@@ -910,7 +926,8 @@ async def _routed_turn(request: AgentRequest, user_id: str,
     with usage_log.annotate(surface=request.surface, job="agent",
                             trigger="user", user_id=user_id,
                             note_id=request.current_note_id), \
-         budget_guard.limit(settings.max_usd_per_run or None):
+         budget_guard.limit(settings.max_usd_per_run or None), \
+         sampling(next((s.temperature for s in matched if s.temperature is not None), None)):
         async for ev in _stream_loop(
             provider,
             messages_payload=messages_payload,
@@ -950,6 +967,14 @@ async def _routed_turn(request: AgentRequest, user_id: str,
     if record.unfinished:
         yield _ev({"type": "continue_turn", **({"do": record.still_running} if record.still_running else {})})
 
+    # Which project agent answered: the next message ("ok", "yes") stays with it.
+    pm_agent = next((s for s in matched if s.name in _PM_AGENT_LABEL), None)
+    if pm_agent is not None and not record.failed and record.final_text.strip() \
+            and not _PM_FOOTER.search(record.final_text):
+        footer = f"\n\n{PM_FOOTER_DASH} {_PM_AGENT_LABEL.get(pm_agent.name, 'Project')} agent"
+        yield _ev({"type": "text", "content": footer})
+        record.final_text += footer
+
     # What the turn really did: the receipt under the reply, and what the next
     # turn's history says this reply did (never just what it said).
     yield _ev(record.event())
@@ -958,6 +983,49 @@ async def _routed_turn(request: AgentRequest, user_id: str,
 
     # 5. Done
     yield _ev({"type": "done", "thread_id": thread_id, "message_id": message_id})
+
+
+PM_FOOTER_DASH = "—"
+_PM_AGENT_LABEL = {skill: pm_phases.AGENT_NAME[phase] for phase, skill in pm_phases.AGENT_SKILL.items()}
+_PM_FOOTER = re.compile(r"— (Initiation|Planning|Execution|Closing|Project) agent\s*$")
+_PM_FOOTER_ANY = re.compile(r"\n*— (Initiation|Planning|Execution|Closing|Project) agent[ \t]*(?=\n|$)")
+
+
+#: words that make a message about a project by themselves
+_PM_STRONG = {"project", "projects", "charter", "proposal", "stakeholder", "stakeholders", "sponsor",
+              "milestone", "milestones", "deliverable", "deliverables", "kickoff", "closeout", "pm"}
+#: words that do when the user has a live project (not "check", "done", "plan":
+#: too common in other chats, and the project agent would take them over)
+_PM_WEAK = {"risk", "risks", "scope", "competitor", "competitors", "schedule", "budget", "task", "tasks",
+            "checkin", "baseline", "phase", "initiation", "planning", "execution", "closing", "deadline",
+            "blocked", "estimate", "estimates", "lessons", "approve", "validate", "validated", "retrospective",
+            "initiate", "reopen", "gate", "wbs", "raci"}
+_PM_PHRASES = ("status report", "weekly review", "check in", "next step", "the plan", "my plan")
+
+
+async def _pm_agent(request: AgentRequest, matched: list, registry: SkillRegistry, user_id: str):
+    """The project agent for this turn, or None when the turn is not about a project.
+
+    About a project: the last reply was a project agent's (its footer: a short
+    answer like "yes" stays with it), or the message names project things. The
+    keyword classifier alone is not enough: it matches on any shared word.
+    Which agent: the one of the project's phase, read from the records."""
+    last = next((m.content for m in reversed(request.messages)
+                 if m.role == "assistant" and isinstance(m.content, str)), "")
+    words = set(re.findall(r"[a-z]+", (request.query or "").lower().replace("check-in", "checkin")))
+    follow_up = bool(_PM_FOOTER.search(last or ""))
+    strong = bool(words & _PM_STRONG)
+    weak = bool(words & _PM_WEAK) or any(p in (request.query or "").lower() for p in _PM_PHRASES)
+    if not (follow_up or strong or weak):
+        return None
+    try:
+        phase = await pm_tools.project_phase(user_id, request.query)
+    except Exception as e:                             # noqa: BLE001
+        logger.warning("pm agent | phase not read: %s", type(e).__name__)
+        phase = None
+    if phase is None and not (strong or follow_up):
+        return None
+    return registry.get(pm_phases.AGENT_SKILL[phase or "Initiate"])
 
 
 #: What a tapped suggestion may run, and only these.

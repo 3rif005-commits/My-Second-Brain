@@ -354,6 +354,7 @@ async def _stream_anthropic(client: httpx.AsyncClient, p: Provider,
         payload["tools"] = tools_to_anthropic(tools, names)
         if force_tool:
             payload["tool_choice"] = {"type": "any"}
+    _sampling(payload)
 
     # tool_use arguments arrive as partial JSON fragments keyed by block index
     open_blocks: dict[int, dict] = {}
@@ -468,6 +469,7 @@ async def _stream_openai(client: httpx.AsyncClient, url: str, headers: dict,
     payload.update(nebius.chat_extras(url, max_tokens))
     from services.ai import thinking
     payload.update(thinking.agent_extras(model, max_tokens, tools, think))
+    _sampling(payload)
     if any(host in url for host in ("openrouter.ai", "api.openai.com")):
         payload["stream_options"] = {"include_usage": True}
 
@@ -554,6 +556,16 @@ def _openai_history(messages: list[dict], signed: bool = False) -> list[dict]:
         else:
             out.extend(_to_openai_messages([m]))
     return out
+
+
+def _sampling(payload: dict[str, Any]) -> None:
+    """A skill that must give the same answer every run sets its temperature
+    (services.ai.client.sampling: the project agents run at 0). Not with
+    extended thinking, which the API runs at its own temperature."""
+    from services.ai.client import _temperature
+    t = _temperature.get()
+    if t is not None and "thinking" not in payload:
+        payload["temperature"] = t
 
 
 async def stream_agent(p: Provider, messages: list[dict],

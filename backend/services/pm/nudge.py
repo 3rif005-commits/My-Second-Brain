@@ -18,6 +18,7 @@ import asyncpg
 
 from services.db import notifications
 from services.pm import check as pm_check
+from services.pm import phases as ph
 
 logger = logging.getLogger(__name__)
 
@@ -56,16 +57,32 @@ async def run_due(conn: asyncpg.Connection, now: datetime | None = None) -> int:
 
 
 async def _message(conn, user_id: str, layout: dict, today) -> str | None:
+    """One line per live project: in Execution, how many questions the check has;
+    in the other phases, the step that waits for the user (docs/pm-agent/AGENTS.md)."""
     space = await pm_check.load_space(conn, user_id, layout)
-    parts = []
+    parts, total = [], 0
     for p in space.get("Projects", []):
         if p.get("Status") not in ("Active", "Proposed"):
             continue
-        n = len(pm_check.todays_questions(pm_check.run_check(space, today, project_id=p.id)))
-        if n:
-            parts.append(f"{p.title}: {n}")
+        phase = ph.project_phase(p)
+        if phase == "Execute":
+            n = len(pm_check.todays_questions(pm_check.run_check(space, today, project_id=p.id)))
+            if n:
+                parts.append(f"{p.title}: {n} question{'s' if n > 1 else ''}")
+                total += n
+            continue
+        w = ph.where(ph.View(space, p, today))
+        step = w.get("next_step")
+        if step:
+            what = "ready for your OK" if step["state"] == "ready" else "needs you"
+            parts.append(f"{p.title}: {ph.OUTPUT[phase]} step {step['n']} of {step['of']} "
+                         f"({step['title']}) {what}")
+        elif w["gate"]["ready"]:
+            parts.append(f"{p.title}: the {ph.OUTPUT[phase]} is ready for your approval")
+        else:
+            continue
+        total += 1
     if not parts:
         return None
-    total = sum(int(x.rsplit(": ", 1)[1]) for x in parts)
-    return (f"Project check-in: {total} question{'s' if total > 1 else ''} today "
-            f"({', '.join(parts)}). Open the chat and say \"check-in\".")
+    return (f"Project check-in ({total}): " + "; ".join(parts)
+            + ". Open the chat and say \"check-in\".")

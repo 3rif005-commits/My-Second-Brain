@@ -49,6 +49,7 @@ _DESTRUCTIVE = {"brain.delete_note", "editor.delete_block"}
 _MUTATES_EXISTING = {
     "brain.update_note", "brain.patch_note", "brain.move_note",
     "brain.set_mastery", "brain.update_row", "pm.update", "pm.accept", "pm.undo",
+    "pm.reopen", "pm.schedule",
     "editor.replace_block", "editor.insert_block",
 }
 
@@ -60,7 +61,7 @@ _PERSISTS_INTO_PROMPT = {"memory.remember"}
 
 # Sends a model-written query to an outside service (services/web_research.py).
 # HACKATHON-TAVILY
-_LEAVES_THE_APP = {"web.search_web"}
+_LEAVES_THE_APP = {"web.search_web", "pm.research"}
 
 
 def approval_key(tool: str, args: dict[str, Any]) -> str:
@@ -118,6 +119,10 @@ _TOOL_MIN_TIER: dict[str, Tier] = {
     "pm.ask":                    Tier.INTERNAL_API,
     "pm.accept":                 Tier.INTERNAL_API,
     "pm.undo":                   Tier.INTERNAL_API,
+    "pm.reopen":                 Tier.INTERNAL_API,
+    "pm.schedule":               Tier.INTERNAL_API,
+    # Searches the web (Tavily) for the project; only the queries leave.
+    "pm.research":               Tier.INTERNAL_API,
     # About you (services/memory.py) — the app's own data, like a note write.
     "memory.remember":           Tier.INTERNAL_API,
     # Web research (Tavily) — only the query leaves; gated below. HACKATHON-TAVILY
@@ -259,7 +264,8 @@ def check(
     if tool in _LEAVES_THE_APP and (untrusted_context or private_context):
         if key in approvals:
             return Allow()
-        query = " ".join(str(args.get("query") or "").split())[:200]
+        words = args.get("query") or "; ".join(str(q) for q in (args.get("queries") or []))
+        query = " ".join(str(words).split())[:300]
         return NeedsApproval(
             reason=f'Search the web for "{query}"? Only these words are sent to Tavily.',
             key=key,

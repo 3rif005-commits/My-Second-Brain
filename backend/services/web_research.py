@@ -59,15 +59,17 @@ TOOL = {
 }
 
 
-def search(args: dict[str, Any]) -> dict[str, Any]:
-    """Run one search. Returns {"query", "results": [{title, url, content}]}."""
+def search(args: dict[str, Any], *, depth: str = "basic", limit: int = 8) -> dict[str, Any]:
+    """Run one search. Returns {"query", "results": [{title, url, content}]}.
+    `depth` "advanced" and a higher `limit` are for the project agents'
+    research (services/pm/tools.py pm.research), which saves every result."""
     query = " ".join(str(args.get("query") or "").split())
     if not query:
         raise WebSearchFailed("an empty query")
     if len(query) > MAX_QUERY:
         raise WebSearchFailed(f"the query is over {MAX_QUERY} characters; shorten it")
     try:
-        n = max(1, min(8, int(args.get("max_results") or 5)))
+        n = max(1, min(limit, int(args.get("max_results") or 5)))
     except (TypeError, ValueError):
         n = 5
     topic = "news" if args.get("topic") == "news" else "general"
@@ -75,7 +77,7 @@ def search(args: dict[str, Any]) -> dict[str, Any]:
         r = httpx.post(SEARCH_URL, timeout=TIMEOUT,
                        headers={"Authorization": f"Bearer {settings.tavily_api_key}"},
                        json={"query": query, "max_results": n, "topic": topic,
-                             "search_depth": "basic", "include_answer": False,
+                             "search_depth": depth if depth in ("basic", "advanced") else "basic", "include_answer": False,
                              "include_raw_content": False, "include_images": False})
     except httpx.HTTPError as e:
         logger.warning("tavily | %s", type(e).__name__)
