@@ -375,6 +375,11 @@ class _Ctx:
         here = project_of_workspace(projects, self.workspace)
         if here is not None:
             return here                 # in a project's workspace, "the project" is that one
+        if self.workspace:
+            # live 2026-12-11: "Which project? ASAL…, SAHIL" in a workspace that was about to become one
+            raise PmRefusal("This workspace is not a project yet. Make it one: pm.update with "
+                            "{\"in\": \"Projects\", \"set\": {\"Name\": ...}} (it becomes this workspace's "
+                            "project), or name an existing project to work on it here.")
         live = [p for p in projects if p.get("Status") not in ("Done", "Stopped")]
         if len(live) == 1:
             return live[0]

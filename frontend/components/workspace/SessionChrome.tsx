@@ -121,7 +121,7 @@ export function NoteStarters({ jobs, sourceCount, onJob, onWrite, onProject }: {
           <span className="min-w-0 flex-1">
             <span className="block text-sm font-medium">Start a project</span>
             <span className="block text-xs text-ink-secondary">
-              {sourceCount ? "From the proposal here: charter, then plan, step by step" : "From a proposal you paste or drop here"}
+              From the proposal here (a file or this note): charter, then plan, step by step
             </span>
           </span>
         </button>

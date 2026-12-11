@@ -797,9 +797,7 @@ export function WorkspaceShell({ noteId }: WorkspaceShellProps) {
 
   /** "Start a project": the user's own words go to the AI panel, ready to send. */
   function startProject() {
-    ai.ask(sources.length
-      ? "Start a project from the proposal in this workspace."
-      : "Start a project. Here is my proposal: ");
+    ai.ask("Start a project from the proposal in this workspace.");
   }
 
   // ── empty shell ───────────────────────────────────────────────────────────

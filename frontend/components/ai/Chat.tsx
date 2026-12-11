@@ -109,7 +109,7 @@ const COLUMN = "px-[max(0.75rem,calc((100%_-_48rem)/2))]";
 /** Starting points: a click puts the words in the input to send or edit; nothing runs by itself. */
 const SUGGESTIONS = {
   workspace: [
-    { icon: <ListChecks size={14} />, text: "Summarise the sources in this session" },
+    { icon: <ListChecks size={14} />, text: "Summarise the sources in this workspace" },
     { icon: <Lightbulb size={14} />, text: "Explain the hardest idea here simply" },
     { icon: <Brain size={14} />, text: "Quiz me on the key points" },
   ],
@@ -124,7 +124,7 @@ const SUGGESTIONS = {
  *  stack low in the panel, near the input. Wide (docked at the bottom): one row. */
 function EmptyState({ inWorkspace, wide, onPick }: { inWorkspace: boolean; wide: boolean; onPick: (text: string) => void }) {
   const items = inWorkspace ? SUGGESTIONS.workspace : SUGGESTIONS.brain;
-  const lead = inWorkspace ? "Ask about this session" : "Ask your second brain";
+  const lead = inWorkspace ? "Ask about this workspace" : "Ask your second brain";
   const sub = inWorkspace
     ? "Answers come from this note's sources and cite the exact page."
     : "Answers are grounded in your notes.";

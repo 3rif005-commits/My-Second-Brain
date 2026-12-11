@@ -717,6 +717,13 @@ async def pm_in(db_conn, test_user):
 async def test_a_project_started_in_a_workspace_is_that_workspace(pm_in, db_conn, test_user):
     ws = await _note(db_conn, test_user)
     await _source(db_conn, test_user, ws, PROPOSAL)
+    # another live project, made in the chat (no workspace)
+    await pm_in(None, "pm.update", {"why": "new", "quote": "find leaks from radar", "changes": [
+        {"in": "Projects", "set": {"Name": "Leak PoC", "Goal": "Find leaks from radar"}}]},
+        "New project Leak PoC: find leaks from radar.")
+    # a workspace that is not a project yet says so (not "which project?")
+    with pytest.raises(PmRefusal, match="not a project yet"):
+        await pm_in(ws, "pm.check", {})
     # made and given a fact from the workspace's PDF in one call
     res = await pm_in(ws, "pm.update", {"why": "new project", "changes": [
         {"in": "Projects", "set": {"Name": "Plant Pals"}},
@@ -725,9 +732,6 @@ async def test_a_project_started_in_a_workspace_is_that_workspace(pm_in, db_conn
         "Start a project from the proposal in this workspace.")
     assert res["pages"]["workspace"] == f"/brain/workspace/{ws}"
     # "the project" in this workspace is that one, even with another live project around
-    other = await _note(db_conn, test_user, "Other work")
-    await pm_in(other, "pm.update", {"why": "new", "quote": "radar leaks", "changes": [
-        {"in": "Projects", "set": {"Name": "Leak PoC", "Goal": "Find radar leaks"}}]}, "New project Leak PoC: radar leaks")
     out = await pm_in(ws, "pm.check", {})
     assert out["project"] == "Plant Pals"
     # the proposal PDF in the workspace is a source quotes may come from
